@@ -1,0 +1,1682 @@
+{
+  "name": "Clipagem Sob Demanda (Chat)",
+  "description": "Agente conversacional de clipagem: pede-se tema, jornais e data no chat e recebe-se um PDF com o print e o link de cada matéria. Rejeita datas futuras.",
+  "data": {
+    "nodes": [
+      {
+        "id": "ChatInput-01",
+        "type": "genericNode",
+        "position": {
+          "x": 0,
+          "y": -175.0
+        },
+        "selected": false,
+        "data": {
+          "id": "ChatInput-01",
+          "type": "ChatInput",
+          "node": {
+            "base_classes": [
+              "Message"
+            ],
+            "beta": false,
+            "conditional_paths": [],
+            "custom_fields": {},
+            "description": "Get chat inputs from the Playground.",
+            "display_name": "Chat Input",
+            "documentation": "https://docs.langflow.org/chat-input-and-output",
+            "edited": false,
+            "field_order": [
+              "input_value",
+              "should_store_message",
+              "sender",
+              "sender_name",
+              "session_id",
+              "context_id",
+              "files"
+            ],
+            "frozen": false,
+            "icon": "MessagesSquare",
+            "legacy": false,
+            "metadata": {
+              "code_hash": "45974e6b1909",
+              "component_class_name": "ChatInput",
+              "dependencies": {
+                "dependencies": [
+                  {
+                    "name": "lfx",
+                    "version": null
+                  }
+                ],
+                "total_dependencies": 1
+              },
+              "module": "lfx.components.input_output.chat.ChatInput"
+            },
+            "minimized": true,
+            "output_types": [],
+            "outputs": [
+              {
+                "allows_loop": false,
+                "cache": true,
+                "display_name": "Chat Message",
+                "group_outputs": false,
+                "method": "message_response",
+                "name": "message",
+                "selected": "Message",
+                "tool_mode": true,
+                "types": [
+                  "Message"
+                ],
+                "value": "__UNDEFINED__",
+                "hidden": false,
+                "options": null,
+                "required_inputs": null
+              }
+            ],
+            "pinned": false,
+            "template": {
+              "_type": "Component",
+              "code": {
+                "advanced": true,
+                "api_editable": false,
+                "dynamic": true,
+                "fileTypes": [],
+                "file_path": "",
+                "info": "",
+                "list": false,
+                "load_from_db": false,
+                "multiline": true,
+                "name": "code",
+                "password": false,
+                "placeholder": "",
+                "required": true,
+                "show": true,
+                "title_case": false,
+                "type": "code",
+                "value": "from lfx.base.data.utils import IMG_FILE_TYPES, TEXT_FILE_TYPES\nfrom lfx.base.io.chat import ChatComponent\nfrom lfx.inputs.inputs import BoolInput\nfrom lfx.io import (\n    DropdownInput,\n    FileInput,\n    MessageTextInput,\n    MultilineInput,\n    Output,\n)\nfrom lfx.schema.image import get_file_paths\nfrom lfx.schema.message import Message\nfrom lfx.services.deps import get_settings_service\nfrom lfx.utils.constants import (\n    MESSAGE_SENDER_AI,\n    MESSAGE_SENDER_NAME_USER,\n    MESSAGE_SENDER_USER,\n)\nfrom lfx.utils.file_path_security import (\n    component_file_access_scopes,\n    enforce_local_file_access,\n    is_local_file_access_restricted,\n)\n\n\nclass ChatInput(ChatComponent):\n    display_name = \"Chat Input\"\n    description = \"Get chat inputs from the Playground.\"\n    documentation: str = \"https://docs.langflow.org/chat-input-and-output\"\n    icon = \"MessagesSquare\"\n    name = \"ChatInput\"\n    minimized = True\n\n    inputs = [\n        MultilineInput(\n            name=\"input_value\",\n            display_name=\"Input Text\",\n            value=\"\",\n            info=\"Message to be passed as input.\",\n            input_types=[],\n        ),\n        BoolInput(\n            name=\"should_store_message\",\n            display_name=\"Store Messages\",\n            info=\"Store the message in the history.\",\n            value=True,\n            advanced=True,\n        ),\n        DropdownInput(\n            name=\"sender\",\n            display_name=\"Sender Type\",\n            options=[MESSAGE_SENDER_AI, MESSAGE_SENDER_USER],\n            value=MESSAGE_SENDER_USER,\n            info=\"Type of sender.\",\n            advanced=True,\n        ),\n        MessageTextInput(\n            name=\"sender_name\",\n            display_name=\"Sender Name\",\n            info=\"Name of the sender.\",\n            value=MESSAGE_SENDER_NAME_USER,\n            advanced=True,\n        ),\n        MessageTextInput(\n            name=\"session_id\",\n            display_name=\"Session ID\",\n            info=\"The session ID of the chat. If empty, the current session ID parameter will be used.\",\n            advanced=True,\n        ),\n        MessageTextInput(\n            name=\"context_id\",\n            display_name=\"Context ID\",\n            info=\"The context ID of the chat. Adds an extra layer to the local memory.\",\n            value=\"\",\n            advanced=True,\n        ),\n        FileInput(\n            name=\"files\",\n            display_name=\"Files\",\n            file_types=TEXT_FILE_TYPES + IMG_FILE_TYPES,\n            info=\"Files to be sent with the message.\",\n            advanced=True,\n            is_list=True,\n            temp_file=True,\n        ),\n    ]\n    outputs = [\n        Output(display_name=\"Chat Message\", name=\"message\", method=\"message_response\"),\n    ]\n\n    async def message_response(self) -> Message:\n        # Ensure files is a list and filter out empty/None values\n        files = self.files if self.files else []\n        if files and not isinstance(files, list):\n            files = [files]\n        # Filter out None/empty values\n        files = [f for f in files if f is not None and f != \"\"]\n\n        # Build endpoints inject caller-controlled file references directly into\n        # ChatInput. Resolve and validate local references before the Message can\n        # later read them while constructing model attachment content.\n        if files:\n            settings_service = get_settings_service()\n            storage_type = getattr(getattr(settings_service, \"settings\", None), \"storage_type\", \"local\")\n            # The storage factory falls back to local storage for unsupported\n            # values, so only the explicitly configured S3 backend may bypass\n            # filesystem containment.\n            if str(storage_type).lower() != \"s3\" and is_local_file_access_restricted():\n                scope_ids = list(component_file_access_scopes(self))\n                # Public executions replace graph.flow_id with a per-visitor\n                # virtual ID. Only the server-populated source provenance may\n                # restore the already-validated public attachment namespace.\n                source_flow_id = getattr(self.graph, \"source_flow_id\", None)\n                if source_flow_id:\n                    scope_ids.append(source_flow_id)\n                for file_path in get_file_paths(files):\n                    enforce_local_file_access(file_path, scope_ids=scope_ids)\n\n        session_id = self.session_id or self.graph.session_id or \"\"\n        message = await Message.create(\n            text=self.input_value,\n            sender=self.sender,\n            sender_name=self.sender_name,\n            session_id=session_id,\n            context_id=self.context_id,\n            files=files,\n        )\n        if session_id and isinstance(message, Message) and self.should_store_message:\n            stored_message = await self.send_message(\n                message,\n            )\n            self.message.value = stored_message\n            message = stored_message\n\n        self.status = message\n        return message\n"
+              },
+              "context_id": {
+                "_input_type": "MessageTextInput",
+                "advanced": true,
+                "api_editable": false,
+                "display_name": "Context ID",
+                "dynamic": false,
+                "info": "The context ID of the chat. Adds an extra layer to the local memory.",
+                "input_types": [
+                  "Message"
+                ],
+                "list": false,
+                "list_add_label": "Add More",
+                "load_from_db": false,
+                "name": "context_id",
+                "override_skip": false,
+                "placeholder": "",
+                "required": false,
+                "show": true,
+                "title_case": false,
+                "tool_mode": false,
+                "trace_as_input": true,
+                "trace_as_metadata": true,
+                "track_in_telemetry": false,
+                "type": "str",
+                "value": ""
+              },
+              "files": {
+                "_input_type": "FileInput",
+                "advanced": true,
+                "api_editable": false,
+                "display_name": "Files",
+                "dynamic": false,
+                "fileTypes": [
+                  "csv",
+                  "json",
+                  "pdf",
+                  "txt",
+                  "md",
+                  "mdx",
+                  "yaml",
+                  "yml",
+                  "xml",
+                  "html",
+                  "htm",
+                  "docx",
+                  "py",
+                  "sh",
+                  "sql",
+                  "js",
+                  "ts",
+                  "tsx",
+                  "jpg",
+                  "jpeg",
+                  "png",
+                  "bmp",
+                  "image"
+                ],
+                "file_path": "",
+                "info": "Files to be sent with the message.",
+                "list": true,
+                "list_add_label": "Add More",
+                "name": "files",
+                "override_skip": false,
+                "placeholder": "",
+                "required": false,
+                "show": true,
+                "temp_file": true,
+                "title_case": false,
+                "tool_mode": false,
+                "trace_as_metadata": true,
+                "track_in_telemetry": false,
+                "type": "file",
+                "value": ""
+              },
+              "input_value": {
+                "_input_type": "MultilineInput",
+                "advanced": false,
+                "ai_enabled": false,
+                "api_editable": false,
+                "copy_field": false,
+                "display_name": "Input Text",
+                "dynamic": false,
+                "info": "Message to be passed as input.",
+                "input_types": [],
+                "list": false,
+                "list_add_label": "Add More",
+                "load_from_db": false,
+                "multiline": true,
+                "name": "input_value",
+                "override_skip": false,
+                "password": false,
+                "placeholder": "",
+                "required": false,
+                "show": true,
+                "title_case": false,
+                "tool_mode": false,
+                "trace_as_input": true,
+                "trace_as_metadata": true,
+                "track_in_telemetry": false,
+                "type": "str",
+                "value": ""
+              },
+              "sender": {
+                "_input_type": "DropdownInput",
+                "advanced": true,
+                "api_editable": false,
+                "combobox": false,
+                "dialog_inputs": {},
+                "display_name": "Sender Type",
+                "dynamic": false,
+                "external_options": {},
+                "info": "Type of sender.",
+                "name": "sender",
+                "options": [
+                  "Machine",
+                  "User"
+                ],
+                "options_metadata": [],
+                "override_skip": false,
+                "placeholder": "",
+                "required": false,
+                "show": true,
+                "title_case": false,
+                "toggle": false,
+                "tool_mode": false,
+                "trace_as_metadata": true,
+                "track_in_telemetry": true,
+                "type": "str",
+                "value": "User"
+              },
+              "sender_name": {
+                "_input_type": "MessageTextInput",
+                "advanced": true,
+                "api_editable": false,
+                "display_name": "Sender Name",
+                "dynamic": false,
+                "info": "Name of the sender.",
+                "input_types": [
+                  "Message"
+                ],
+                "list": false,
+                "list_add_label": "Add More",
+                "load_from_db": false,
+                "name": "sender_name",
+                "override_skip": false,
+                "placeholder": "",
+                "required": false,
+                "show": true,
+                "title_case": false,
+                "tool_mode": false,
+                "trace_as_input": true,
+                "trace_as_metadata": true,
+                "track_in_telemetry": false,
+                "type": "str",
+                "value": "User"
+              },
+              "session_id": {
+                "_input_type": "MessageTextInput",
+                "advanced": true,
+                "api_editable": false,
+                "display_name": "Session ID",
+                "dynamic": false,
+                "info": "The session ID of the chat. If empty, the current session ID parameter will be used.",
+                "input_types": [
+                  "Message"
+                ],
+                "list": false,
+                "list_add_label": "Add More",
+                "load_from_db": false,
+                "name": "session_id",
+                "override_skip": false,
+                "placeholder": "",
+                "required": false,
+                "show": true,
+                "title_case": false,
+                "tool_mode": false,
+                "trace_as_input": true,
+                "trace_as_metadata": true,
+                "track_in_telemetry": false,
+                "type": "str",
+                "value": ""
+              },
+              "should_store_message": {
+                "_input_type": "BoolInput",
+                "advanced": true,
+                "api_editable": false,
+                "display_name": "Store Messages",
+                "dynamic": false,
+                "info": "Store the message in the history.",
+                "list": false,
+                "list_add_label": "Add More",
+                "name": "should_store_message",
+                "override_skip": false,
+                "placeholder": "",
+                "required": false,
+                "show": true,
+                "title_case": false,
+                "tool_mode": false,
+                "trace_as_metadata": true,
+                "track_in_telemetry": true,
+                "type": "bool",
+                "value": true
+              }
+            },
+            "tool_mode": false,
+            "category": "input_output"
+          },
+          "showNode": true
+        }
+      },
+      {
+        "id": "Agent-Clipador02",
+        "type": "genericNode",
+        "position": {
+          "x": 480,
+          "y": 0.0
+        },
+        "selected": false,
+        "data": {
+          "id": "Agent-Clipador02",
+          "type": "Agent",
+          "node": {
+            "base_classes": [
+              "Data",
+              "JSON",
+              "Message"
+            ],
+            "beta": false,
+            "conditional_paths": [],
+            "custom_fields": {},
+            "description": "Define the agent's instructions, then enter a task to complete using tools.",
+            "display_name": "Clipador (Agente Gemini)",
+            "documentation": "https://docs.langflow.org/agents",
+            "edited": false,
+            "field_order": [
+              "model",
+              "api_key",
+              "base_url_ibm_watsonx",
+              "project_id",
+              "system_prompt",
+              "context_id",
+              "n_messages",
+              "max_tokens",
+              "format_instructions",
+              "output_schema",
+              "tools",
+              "input_value",
+              "handle_parsing_errors",
+              "max_iterations",
+              "stream",
+              "add_current_date_tool",
+              "add_calculator_tool"
+            ],
+            "frozen": false,
+            "icon": "bot",
+            "legacy": false,
+            "metadata": {
+              "code_hash": "273976fb62df",
+              "component_class_name": "AgentComponent",
+              "dependencies": {
+                "dependencies": [
+                  {
+                    "name": "langchain",
+                    "version": "1.3.14"
+                  },
+                  {
+                    "name": "langgraph",
+                    "version": "1.2.19"
+                  },
+                  {
+                    "name": "lfx",
+                    "version": null
+                  },
+                  {
+                    "name": "langchain_core",
+                    "version": "1.5.1"
+                  }
+                ],
+                "total_dependencies": 4
+              },
+              "module": "lfx.components.models_and_agents.agent.AgentComponent"
+            },
+            "minimized": false,
+            "output_types": [],
+            "outputs": [
+              {
+                "allows_loop": false,
+                "cache": true,
+                "display_name": "Response",
+                "group_outputs": false,
+                "method": "message_response",
+                "name": "response",
+                "selected": "Message",
+                "tool_mode": true,
+                "types": [
+                  "Message"
+                ],
+                "value": "__UNDEFINED__",
+                "hidden": false,
+                "options": null,
+                "required_inputs": null
+              },
+              {
+                "allows_loop": false,
+                "cache": true,
+                "display_name": "Structured Response",
+                "group_outputs": false,
+                "method": "json_response",
+                "name": "structured_response",
+                "selected": "Data",
+                "tool_mode": true,
+                "types": [
+                  "Data",
+                  "JSON"
+                ],
+                "value": "__UNDEFINED__",
+                "hidden": false,
+                "options": null,
+                "required_inputs": null
+              }
+            ],
+            "pinned": false,
+            "template": {
+              "_type": "Component",
+              "add_calculator_tool": {
+                "_input_type": "BoolInput",
+                "advanced": true,
+                "api_editable": false,
+                "display_name": "Calculator",
+                "dynamic": false,
+                "info": "If true, adds a zero-config arithmetic calculator tool to the agent (safe: only +, -, *, /, ** operators via AST).",
+                "list": false,
+                "list_add_label": "Add More",
+                "name": "add_calculator_tool",
+                "override_skip": false,
+                "placeholder": "",
+                "required": false,
+                "show": true,
+                "title_case": false,
+                "tool_mode": false,
+                "trace_as_metadata": true,
+                "track_in_telemetry": true,
+                "type": "bool",
+                "value": false
+              },
+              "add_current_date_tool": {
+                "_input_type": "BoolInput",
+                "advanced": true,
+                "api_editable": false,
+                "display_name": "Current Date",
+                "dynamic": false,
+                "info": "If true, will add a tool to the agent that returns the current date.",
+                "list": false,
+                "list_add_label": "Add More",
+                "name": "add_current_date_tool",
+                "override_skip": false,
+                "placeholder": "",
+                "required": false,
+                "show": true,
+                "title_case": false,
+                "tool_mode": false,
+                "trace_as_metadata": true,
+                "track_in_telemetry": true,
+                "type": "bool",
+                "value": false
+              },
+              "api_key": {
+                "_input_type": "SecretStrInput",
+                "advanced": true,
+                "api_editable": false,
+                "display_name": "API Key",
+                "dynamic": false,
+                "info": "Overrides global provider settings. Leave blank to use your pre-configured API Key.",
+                "input_types": [],
+                "load_from_db": true,
+                "name": "api_key",
+                "override_skip": false,
+                "password": true,
+                "placeholder": "",
+                "real_time_refresh": true,
+                "required": false,
+                "show": true,
+                "title_case": false,
+                "track_in_telemetry": false,
+                "type": "str",
+                "value": ""
+              },
+              "base_url_ibm_watsonx": {
+                "_input_type": "DropdownInput",
+                "advanced": false,
+                "api_editable": false,
+                "combobox": true,
+                "dialog_inputs": {},
+                "display_name": "watsonx API Endpoint",
+                "dynamic": false,
+                "external_options": {},
+                "info": "The base URL of the API (IBM watsonx.ai only)",
+                "name": "base_url_ibm_watsonx",
+                "options": [
+                  "https://us-south.ml.cloud.ibm.com",
+                  "https://eu-de.ml.cloud.ibm.com",
+                  "https://eu-gb.ml.cloud.ibm.com",
+                  "https://au-syd.ml.cloud.ibm.com",
+                  "https://jp-tok.ml.cloud.ibm.com",
+                  "https://ca-tor.ml.cloud.ibm.com"
+                ],
+                "options_metadata": [],
+                "override_skip": false,
+                "placeholder": "",
+                "real_time_refresh": true,
+                "required": false,
+                "show": false,
+                "title_case": false,
+                "toggle": false,
+                "tool_mode": false,
+                "trace_as_metadata": true,
+                "track_in_telemetry": true,
+                "type": "str",
+                "value": "https://us-south.ml.cloud.ibm.com"
+              },
+              "code": {
+                "advanced": true,
+                "api_editable": false,
+                "dynamic": true,
+                "fileTypes": [],
+                "file_path": "",
+                "info": "",
+                "list": false,
+                "load_from_db": false,
+                "multiline": true,
+                "name": "code",
+                "password": false,
+                "placeholder": "",
+                "required": true,
+                "show": true,
+                "title_case": false,
+                "type": "code",
+                "value": "from __future__ import annotations\n\nimport uuid\nfrom collections.abc import Mapping\nfrom contextlib import contextmanager\nfrom datetime import datetime, timezone\nfrom typing import TYPE_CHECKING, Any, cast\n\nfrom langchain.agents import create_agent\nfrom langchain.agents.middleware import (\n    HumanInTheLoopMiddleware,\n    ModelCallLimitMiddleware,\n    ToolRetryMiddleware,\n)\nfrom langgraph.types import Command\n\nfrom lfx.components.models_and_agents.agent_helpers.graph_event_adapter import (\n    adapt_graph_events_to_executor_shape,\n)\nfrom lfx.components.models_and_agents.agent_helpers.messages_input_builder import (\n    build_initial_messages,\n)\nfrom lfx.components.models_and_agents.agent_helpers.placeholder_corrective_middleware import (\n    WatsonXPlaceholderMiddleware,\n)\nfrom lfx.components.models_and_agents.agent_helpers.single_tool_call_middleware import (\n    SingleToolCallMiddleware,\n)\nfrom lfx.components.models_and_agents.agent_helpers.tool_approval import ToolApprovalMixin\nfrom lfx.components.models_and_agents.agent_helpers.tool_call_id_middleware import ToolCallIDMiddleware\nfrom lfx.components.models_and_agents.memory import MemoryComponent, _safe_graph_user_id, aget_agent_chat_history\n\nif TYPE_CHECKING:\n    from collections.abc import Awaitable, Callable\n\n    from langchain_core.tools import Tool\n\n    from lfx.schema.log import OnTokenFunctionType, SendMessageFunctionType\n\nfrom lfx.base.agents.agent import LCToolsAgentComponent\nfrom lfx.base.agents.callback import AgentAsyncHandler\nfrom lfx.base.agents.default_system_prompt import DEFAULT_SYSTEM_PROMPT_TEMPLATE\nfrom lfx.base.agents.events import AgentPausedError, ExceptionWithMessageError, process_agent_events\nfrom lfx.base.agents.token_callback import TokenUsageCallbackHandler\nfrom lfx.base.agents.utils import get_chat_output_sender_name\nfrom lfx.base.constants import STREAM_INFO_TEXT\nfrom lfx.base.models.unified_models import (\n    get_language_model_options,\n    get_llm,\n    handle_model_input_update,\n)\nfrom lfx.base.models.watsonx_constants import IBM_WATSONX_URLS\nfrom lfx.components.agentics.helpers.model_config import validate_model_selection\nfrom lfx.components.helpers import CalculatorComponent, CurrentDateComponent\nfrom lfx.components.langchain_utilities.ibm_granite_handler import is_watsonx_model\nfrom lfx.components.langchain_utilities.tool_calling import ToolCallingAgentComponent\nfrom lfx.custom.custom_component.component import get_component_toolkit\nfrom lfx.field_typing.range_spec import RangeSpec\nfrom lfx.inputs.inputs import BoolInput, DropdownInput, ModelInput, StrInput\nfrom lfx.io import IntInput, MessageTextInput, MultilineInput, Output, SecretStrInput, TableInput\nfrom lfx.log.logger import logger\nfrom lfx.memory import delete_message\nfrom lfx.schema.data import Data\nfrom lfx.schema.dotdict import dotdict\nfrom lfx.schema.message import Message\nfrom lfx.schema.table import EditMode\nfrom lfx.utils.constants import MESSAGE_SENDER_AI\n\n\ndef set_advanced_true(component_input):\n    component_input.advanced = True\n    return component_input\n\n\ndef _agent_base_inputs():\n    \"\"\"Return base inputs tailored to AgentComponent's create_agent path.\n\n    `get_base_inputs()` returns a shared list — replace, don't mutate. We drop\n    inputs that are no-ops here and override info text on the inputs whose\n    semantics shifted under create_agent.\n\n    `verbose` is dropped because the create_agent event stream already surfaces\n    every agent step via the \"Agent Steps\" content blocks; the legacy boolean\n    has nothing to toggle. Saved flows that still carry a `verbose` value just\n    ignore it on load (the schema no longer declares it).\n    \"\"\"\n    drop = {\"verbose\"}\n    overrides = {\n        \"handle_parsing_errors\": BoolInput(\n            name=\"handle_parsing_errors\",\n            display_name=\"Handle Parse Errors\",\n            value=True,\n            advanced=True,\n            info=(\n                \"Adds tool-execution retry as a safety net. `create_agent` already \"\n                \"feeds tool-call validation errors back to the LLM automatically; \"\n                \"this flag layers `ToolRetryMiddleware` on top so transient tool \"\n                \"runtime failures are retried (max 2 retries).\"\n            ),\n        ),\n        \"max_iterations\": IntInput(\n            name=\"max_iterations\",\n            display_name=\"Max Iterations\",\n            value=15,\n            advanced=True,\n            range_spec=RangeSpec(min=1, max=128000, step=1, step_type=\"int\"),\n            info=(\n                \"Maximum number of model calls the agent can make before stopping \"\n                \"(maps to `ModelCallLimitMiddleware.run_limit` on the create_agent \"\n                \"path). Must be at least 1 — it is a safety cap, never 'unlimited'.\"\n            ),\n        ),\n    }\n    return [overrides.get(inp.name, inp) for inp in LCToolsAgentComponent.get_base_inputs() if inp.name not in drop]\n\n\ndef _extract_text_content(value) -> str:\n    \"\"\"Pull a string payload from a Message-like, AIMessage-like, or string value.\"\"\"\n    if isinstance(value, str):\n        return value\n    text = getattr(value, \"text\", None)\n    if isinstance(text, str):\n        return text\n    content = getattr(value, \"content\", None)\n    if isinstance(content, str):\n        return content\n    return str(value) if value is not None else \"\"\n\n\n@contextmanager\ndef _suppress_send_message(component: Any):\n    \"\"\"Temporarily replace component.send_message with a no-op for the duration of the block.\n\n    Used during the structured-output prompt fallback: run_agent streams the agent's\n    final answer through self.send_message (correct for message_response), but in\n    json_response the orchestrator parses that text into structured Data which the\n    downstream Chat Output emits — leaving the original emission in place produces a\n    duplicate message in the playground. The original method is always restored on exit,\n    even when the wrapped call raises.\n    \"\"\"\n    original = component.send_message\n\n    async def _noop(message, *_args, **_kwargs):\n        return message\n\n    component.send_message = _noop\n    try:\n        yield\n    finally:\n        component.send_message = original\n\n\nclass AgentComponent(ToolApprovalMixin, ToolCallingAgentComponent):\n    display_name: str = \"Agent\"\n    description: str = \"Define the agent's instructions, then enter a task to complete using tools.\"\n    documentation: str = \"https://docs.langflow.org/agents\"\n    icon = \"bot\"\n    beta = False\n    name = \"Agent\"\n\n    memory_inputs = [set_advanced_true(component_input) for component_input in MemoryComponent().inputs]\n\n    inputs = [\n        ModelInput(\n            name=\"model\",\n            display_name=\"Language Model\",\n            info=\"Select your model provider\",\n            real_time_refresh=True,\n            required=True,\n            # Agents require tool calling — the filter is honored by\n            # ``handle_model_input_update`` so models that can't run with\n            # tools never reach the picker (and any saved selection that\n            # no longer satisfies the constraint is auto-replaced).\n            filters={\"tool_calling\": True},\n        ),\n        SecretStrInput(\n            name=\"api_key\",\n            display_name=\"API Key\",\n            info=\"Overrides global provider settings. Leave blank to use your pre-configured API Key.\",\n            real_time_refresh=True,\n            advanced=True,\n        ),\n        DropdownInput(\n            name=\"base_url_ibm_watsonx\",\n            display_name=\"watsonx API Endpoint\",\n            info=\"The base URL of the API (IBM watsonx.ai only)\",\n            options=IBM_WATSONX_URLS,\n            value=IBM_WATSONX_URLS[0],\n            combobox=True,\n            show=False,\n            real_time_refresh=True,\n        ),\n        StrInput(\n            name=\"project_id\",\n            display_name=\"watsonx Project ID\",\n            info=\"The project ID associated with the foundation model (IBM watsonx.ai only)\",\n            show=False,\n            required=False,\n        ),\n        MultilineInput(\n            name=\"system_prompt\",\n            display_name=\"Agent Instructions\",\n            info=(\n                \"System Prompt: Initial instructions and context provided to guide the agent's behavior. \"\n                \"Supports dynamic placeholders: {current_date}, {model_name}, {optional_user_context}.\"\n            ),\n            value=DEFAULT_SYSTEM_PROMPT_TEMPLATE,\n            advanced=False,\n        ),\n        MessageTextInput(\n            name=\"context_id\",\n            display_name=\"Context ID\",\n            info=\"The context ID of the chat. Adds an extra layer to the local memory.\",\n            value=\"\",\n            advanced=True,\n        ),\n        IntInput(\n            name=\"n_messages\",\n            display_name=\"Number of Chat History Messages\",\n            value=100,\n            info=\"Number of chat history messages to retrieve.\",\n            advanced=True,\n            show=True,\n        ),\n        IntInput(\n            name=\"max_tokens\",\n            display_name=\"Max Tokens\",\n            info=\"Maximum number of tokens to generate. Set to 0 for no explicit limit. Field name varies by provider.\",\n            advanced=True,\n            range_spec=RangeSpec(min=0, max=128000, step=1, step_type=\"int\"),\n        ),\n        MultilineInput(\n            name=\"format_instructions\",\n            display_name=\"Output Format Instructions\",\n            info=\"Generic Template for structured output formatting. Valid only with Structured response.\",\n            value=(\n                \"You are an AI that extracts structured JSON objects from unstructured text. \"\n                \"Use a predefined schema with expected types (str, int, float, bool, dict). \"\n                \"Extract ALL relevant instances that match the schema - if multiple patterns exist, capture them all. \"\n                \"Fill missing or ambiguous values with defaults: null for missing values. \"\n                \"Remove exact duplicates but keep variations that have different field values. \"\n                \"Always return valid JSON in the expected format, never throw errors. \"\n                \"If multiple objects can be extracted, return them all in the structured format.\"\n            ),\n            advanced=True,\n        ),\n        TableInput(\n            name=\"output_schema\",\n            display_name=\"Output Schema\",\n            info=(\n                \"Schema Validation: Define the structure and data types for structured output. \"\n                \"No validation if no output schema.\"\n            ),\n            advanced=True,\n            required=False,\n            value=[],\n            table_schema=[\n                {\n                    \"name\": \"name\",\n                    \"display_name\": \"Name\",\n                    \"type\": \"str\",\n                    \"description\": \"Specify the name of the output field.\",\n                    \"default\": \"field\",\n                    \"edit_mode\": EditMode.INLINE,\n                },\n                {\n                    \"name\": \"description\",\n                    \"display_name\": \"Description\",\n                    \"type\": \"str\",\n                    \"description\": \"Describe the purpose of the output field.\",\n                    \"default\": \"description of field\",\n                    \"edit_mode\": EditMode.POPOVER,\n                },\n                {\n                    \"name\": \"type\",\n                    \"display_name\": \"Type\",\n                    \"type\": \"str\",\n                    \"edit_mode\": EditMode.INLINE,\n                    \"description\": (\"Indicate the data type of the output field (e.g., str, int, float, bool, dict).\"),\n                    \"options\": [\"str\", \"int\", \"float\", \"bool\", \"dict\"],\n                    \"default\": \"str\",\n                },\n                {\n                    \"name\": \"multiple\",\n                    \"display_name\": \"As List\",\n                    \"type\": \"boolean\",\n                    \"description\": \"Set to True if this output field should be a list of the specified type.\",\n                    \"default\": \"False\",\n                    \"edit_mode\": EditMode.INLINE,\n                },\n            ],\n        ),\n        *_agent_base_inputs(),\n        # removed memory inputs from agent component\n        # *memory_inputs,\n        BoolInput(\n            name=\"stream\",\n            display_name=\"Stream\",\n            info=STREAM_INFO_TEXT,\n            value=True,\n            advanced=True,\n        ),\n        BoolInput(\n            name=\"add_current_date_tool\",\n            display_name=\"Current Date\",\n            advanced=True,\n            info=\"If true, will add a tool to the agent that returns the current date.\",\n            value=True,\n        ),\n        BoolInput(\n            name=\"add_calculator_tool\",\n            display_name=\"Calculator\",\n            advanced=True,\n            info=(\n                \"If true, adds a zero-config arithmetic calculator tool to the agent \"\n                \"(safe: only +, -, *, /, ** operators via AST).\"\n            ),\n            value=True,\n        ),\n    ]\n    outputs = [\n        Output(name=\"response\", display_name=\"Response\", method=\"message_response\"),\n        Output(\n            name=\"structured_response\",\n            display_name=\"Structured Response\",\n            method=\"json_response\",\n            types=[\"Data\"],\n        ),\n    ]\n\n    async def _additional_model_provider_policy_ids(self, purpose, parameters=None) -> tuple[str, ...]:\n        \"\"\"Gate the provider selector retained by legacy Agent/ALTK flows.\"\"\"\n        _ = purpose\n        from lfx.base.models.provider_registry import resolve_provider_id\n\n        effective_parameters = parameters if isinstance(parameters, Mapping) else getattr(self, \"_parameters\", None)\n        if not isinstance(effective_parameters, Mapping):\n            effective_parameters = {}\n        selected_model = effective_parameters.get(\"model\", getattr(self, \"model\", None))\n        if selected_model:\n            # The shared Component hook already handles a selected ModelInput;\n            # connected model objects are gated by their upstream vertex.\n            return ()\n        legacy_provider = effective_parameters.get(\"agent_llm\", getattr(self, \"agent_llm\", None))\n        if not isinstance(legacy_provider, str) or not legacy_provider.strip() or legacy_provider == \"Custom\":\n            return ()\n        return (resolve_provider_id(legacy_provider),)\n\n    async def _filter_legacy_provider_options(self, build_config: Mapping[str, Any]) -> None:\n        \"\"\"Filter ALTK/legacy Agent provider choices through the active scope.\"\"\"\n        from lfx.services.model_provider_policy import ModelProviderPolicyPurpose, aresolve_model_provider_policy\n\n        provider_field = build_config.get(\"agent_llm\")\n        if not isinstance(provider_field, dict):\n            return\n        options = provider_field.get(\"options\")\n        if not isinstance(options, list):\n            return\n        candidates = [option for option in options if isinstance(option, str) and option != \"Custom\"]\n        if not candidates:\n            return\n        snapshot = await aresolve_model_provider_policy(\n            user_id=self.user_id,\n            providers=candidates,\n            purpose=ModelProviderPolicyPurpose.CONFIGURE,\n        )\n        allowed = set(snapshot.filter(candidates))\n        keep_indexes = [index for index, option in enumerate(options) if option == \"Custom\" or option in allowed]\n        provider_field[\"options\"] = [options[index] for index in keep_indexes]\n        metadata = provider_field.get(\"options_metadata\")\n        if isinstance(metadata, list) and len(metadata) == len(options):\n            provider_field[\"options_metadata\"] = [metadata[index] for index in keep_indexes]\n\n    def _resolve_selected_model(self):\n        \"\"\"Resolve the selected model, including legacy agent_llm/model_name inputs.\"\"\"\n        try:\n            from langchain_core.language_models import BaseLanguageModel\n\n            if isinstance(self.model, BaseLanguageModel):\n                return self.model\n        except ImportError:\n            pass\n\n        if isinstance(self.model, list) and self.model:\n            return self.model\n\n        legacy_provider = getattr(self, \"agent_llm\", None)\n        legacy_model_name = getattr(self, \"model_name\", None)\n        if not legacy_provider or not legacy_model_name:\n            return self.model\n\n        options = get_language_model_options(user_id=self.user_id)\n        for option in options:\n            if option.get(\"provider\") == legacy_provider and option.get(\"name\") == legacy_model_name:\n                return [option]\n\n        return [\n            {\n                \"name\": legacy_model_name,\n                \"provider\": legacy_provider,\n                \"metadata\": {},\n            }\n        ]\n\n    def _get_max_tokens_value(self):\n        \"\"\"Return the user-supplied max_tokens or None when unset/zero.\"\"\"\n        val = getattr(self, \"max_tokens\", None)\n        if val in {\"\", 0}:\n            return None\n        return val\n\n    def _get_llm(self):\n        \"\"\"Override parent to include max_tokens from the Agent's input field.\n\n        Streaming is mandatory for AgentComponent: ``runnable.astream_events(v2)`` only\n        emits ``on_chat_model_stream`` chunks when the underlying chat model is\n        instantiated with ``streaming=True``. Unlike the LanguageModel component (where\n        ``stream`` is a user-facing toggle), the Agent has no opt-out — the toggle is\n        kept in the UI for backwards compatibility but is intentionally ignored here.\n        Without ``stream=True``, the chat model accumulates the whole response and\n        only emits ``on_chat_model_end``, silently disabling the Playground's live-\n        typing view and breaking the streaming contract on the /events surface.\n        \"\"\"\n        return get_llm(\n            model=self.model,\n            user_id=self.user_id,\n            api_key=getattr(self, \"api_key\", None),\n            stream=True,\n            max_tokens=self._get_max_tokens_value(),\n            watsonx_url=getattr(self, \"base_url_ibm_watsonx\", None),\n            watsonx_project_id=getattr(self, \"project_id\", None),\n            overrides=getattr(self, \"_model_overrides\", None),\n        )\n\n    async def get_agent_requirements(self):\n        \"\"\"Get the agent requirements for the agent.\"\"\"\n        from langchain_core.tools import StructuredTool\n\n        from lfx.services.model_provider_policy import ModelProviderPolicyPurpose\n\n        await self.arequire_model_provider_policy(ModelProviderPolicyPurpose.USE)\n\n        selected_model = self._resolve_selected_model()\n        try:\n            from langchain_core.language_models import BaseLanguageModel\n\n            is_connected_model = isinstance(selected_model, BaseLanguageModel)\n        except ImportError:\n            is_connected_model = False\n\n        if not is_connected_model:\n            validate_model_selection(selected_model)\n\n        # Ensure _get_llm() uses the resolved model (e.g. from legacy agent_llm/model_name)\n        self.model = selected_model\n        llm_model = self._get_llm()\n        if llm_model is None:\n            msg = \"No language model selected. Please choose a model to proceed.\"\n            raise ValueError(msg)\n\n        # Get memory data\n        self.chat_history = await self.get_memory_data()\n        await logger.adebug(f\"Retrieved {len(self.chat_history)} chat history messages\")\n        if isinstance(self.chat_history, Message):\n            self.chat_history = [self.chat_history]\n\n        # Add current date tool if enabled\n        if self.add_current_date_tool:\n            if not isinstance(self.tools, list):  # type: ignore[has-type]\n                self.tools = []\n            current_date_tool = (await CurrentDateComponent(**self.get_base_args()).to_toolkit()).pop(0)\n\n            if not isinstance(current_date_tool, StructuredTool):\n                msg = \"CurrentDateComponent must be converted to a StructuredTool\"\n                raise TypeError(msg)\n            # Skip if an externally-connected tool already provides the same name.\n            # Duplicate tool names are rejected by Anthropic/Gemini with HTTP 400.\n            if not any(getattr(t, \"name\", None) == current_date_tool.name for t in self.tools):\n                self.tools.append(current_date_tool)\n\n        # Add calculator tool if enabled (zero-config arithmetic)\n        if getattr(self, \"add_calculator_tool\", False):\n            if not isinstance(self.tools, list):  # type: ignore[has-type]\n                self.tools = []\n            calculator_tool = (await CalculatorComponent(**self.get_base_args()).to_toolkit()).pop(0)\n\n            if not isinstance(calculator_tool, StructuredTool):\n                msg = \"CalculatorComponent must be converted to a StructuredTool\"\n                raise TypeError(msg)\n            # Skip if an externally-connected tool already provides the same name.\n            # Duplicate tool names are rejected by Anthropic/Gemini with HTTP 400.\n            if not any(getattr(t, \"name\", None) == calculator_tool.name for t in self.tools):\n                self.tools.append(calculator_tool)\n\n        # Set shared callbacks for tracing the tools used by the agent\n        self.set_tools_callbacks(self.tools, self._get_shared_callbacks())\n\n        return llm_model, self.chat_history, self.tools\n\n    def _get_resolved_model_name(self) -> str:\n        \"\"\"Best-effort human-readable model name for {model_name} injection.\"\"\"\n        try:\n            from langchain_core.language_models import BaseLanguageModel\n\n            if isinstance(self.model, BaseLanguageModel):\n                return type(self.model).__name__\n        except ImportError:\n            pass\n\n        if isinstance(self.model, list) and self.model:\n            first = self.model[0]\n            if isinstance(first, dict):\n                name = first.get(\"name\")\n                if isinstance(name, str) and name:\n                    return name\n\n        legacy_model_name = getattr(self, \"model_name\", None)\n        if isinstance(legacy_model_name, str) and legacy_model_name:\n            return legacy_model_name\n        return \"\"\n\n    def _inject_dynamic_prompt_values(self, prompt: Any | None) -> str | None:\n        \"\"\"Replace known env placeholders in the system prompt.\n\n        Handles {current_date}, {model_name}, and {optional_user_context} (the\n        last one ships with the structured DEFAULT_SYSTEM_PROMPT_TEMPLATE and\n        is currently unused at the AgentComponent layer, so it resolves to \"\").\n        Uses str.replace (not str.format) so user prompts containing literal\n        braces such as JSON examples ({\"key\": 1}) never break the agent.\n\n        `system_prompt` is a connectable MultilineInput, so the value can arrive\n        as a Message (e.g. a Prompt node wired in). Normalize it to text first —\n        a raw Message has no `.replace` and used to crash the agent build.\n        \"\"\"\n        if prompt is None:\n            return None\n        prompt = _extract_text_content(prompt)\n        if not prompt:\n            return prompt\n        replacements = {\n            # Day precision keeps the system prompt byte-identical across turns so\n            # providers can serve the chat history from their prompt cache.\n            \"{current_date}\": datetime.now(tz=timezone.utc).date().isoformat(),\n            \"{model_name}\": self._get_resolved_model_name(),\n            \"{optional_user_context}\": \"\",\n        }\n        for placeholder, value in replacements.items():\n            prompt = prompt.replace(placeholder, value)\n        return prompt\n\n    def create_agent_runnable(self, *, allow_interrupts: bool = True):\n        \"\"\"Build the LangGraph `CompiledStateGraph` via `langchain.agents.create_agent`.\n\n        Replaces the legacy `AgentExecutor` runnable inherited from\n        `ToolCallingAgentComponent`. Other agent components (tool_calling, csv, json,\n        openapi, sql*, vector_store_router) keep the legacy path — only AgentComponent\n        runs on the new graph API.\n\n        `max_iterations` and `handle_parsing_errors` (legacy AgentExecutor knobs) are\n        translated to LangGraph middleware. Without that translation those user inputs\n        would silently become no-ops on the new API.\n\n        Provider notes:\n        - WatsonX/Granite work natively with create_agent — `ChatWatsonx.bind_tools`\n          handles tool_choice correctly. The legacy `create_granite_agent` path was\n          dropped because it hardcoded `tool_choice='required'`, which the WatsonX\n          API now rejects.\n        - Ollama and other small/local models often emit malformed tool args. The\n          ToolRetryMiddleware (default `retry_on=(Exception,)`, `on_failure='continue'`)\n          catches Pydantic ValidationErrors from bad args and feeds the error back\n          to the LLM as a retry signal, so the agent recovers gracefully.\n        \"\"\"\n        llm = self._get_llm()\n        tools = self.tools or []\n\n        # Eager bind_tools validation. `create_agent(...)` is lazy — without this,\n        # an LLM that doesn't support tool calling fails on the first user message\n        # instead of when the user wires up the component, which is a much worse UX.\n        # Gated on a non-empty tools list so a no-tool Agent on a plain chat model\n        # (which legitimately has no `bind_tools`) isn't shut out at flow-build time.\n        # Providers signal \"no tool calling\" inconsistently — `NotImplementedError`\n        # (langchain default), `AttributeError` (no `bind_tools` attr), or `TypeError`\n        # (signature mismatch). Treat all three as the same UX failure.\n        if tools:\n            try:\n                llm.bind_tools(tools)\n            except (NotImplementedError, AttributeError, TypeError) as exc:\n                # Include the underlying error so a broken tool schema or a\n                # provider implementation bug is not silently disguised as a\n                # \"model can't call tools\" UX error.\n                msg = (\n                    f\"{self.display_name} does not support tool calling, \"\n                    \"or one of the connected tools failed to bind. \"\n                    \"Please connect a tool-calling capable language model and \"\n                    f\"verify your tools are well-formed. Underlying error: {exc!s}\"\n                )\n                raise NotImplementedError(msg) from exc\n\n        middleware = self._build_middleware(llm, allow_interrupts=allow_interrupts)\n        checkpointer = self._build_agent_checkpointer() if allow_interrupts else None\n        return create_agent(\n            model=llm,\n            tools=tools,\n            system_prompt=self.system_prompt or \"\",\n            middleware=middleware or None,\n            checkpointer=checkpointer,\n        )\n\n    def _compute_recursion_limit(self) -> int:\n        \"\"\"Derive the LangGraph recursion_limit from the user-set max_iterations.\n\n        Mirrors the clamp in `_build_middleware` (max(1, max_iterations)) so a\n        saved 0 or negative value cannot under-cap the graph below one full\n        iteration.\n\n        A tool-calling cycle visits the model-call limiter's before_model and\n        after_model nodes, the model, and tools. When any tool requires approval,\n        HumanInTheLoopMiddleware adds another after_model node to every cycle,\n        even if the model repeatedly calls an ungated tool. Leave transition\n        room so the model-call limiter can end the run first.\n        \"\"\"\n        raw = getattr(self, \"max_iterations\", None)\n        run_limit = max(1, int(raw)) if raw is not None else 15\n        steps_per_cycle = 4 + bool(self._gated_interrupt_on())\n        return run_limit * steps_per_cycle + 10\n\n    def _build_middleware(self, llm: Any, *, allow_interrupts: bool = True) -> list:\n        # `llm` is passed in (rather than re-fetched via `self._get_llm()`)\n        # because some providers do credential resolution / client instantiation\n        # lazily on each call. The caller — `create_agent_runnable` — already\n        # resolved it once for `bind_tools`, so reuse that instance here.\n        middleware: list = []\n        # LangChain accepts missing IDs on AIMessage.tool_calls, but LangGraph's\n        # invalid-call path and ToolRetryMiddleware both require a string when\n        # they construct an error ToolMessage. Normalize at the model boundary\n        # so either recovery path can return the error to the model instead of\n        # crashing the flow.\n        if self.tools:\n            middleware.append(ToolCallIDMiddleware())\n        max_iterations = getattr(self, \"max_iterations\", None)\n        if max_iterations is not None:\n            # `max_iterations` is a safety cap, not an \"unlimited\" toggle. A saved\n            # 0 or negative value (falsy) must NOT silently drop the limiter and\n            # allow an unbounded model/tool loop — clamp it to a real minimum.\n            run_limit = max(1, int(max_iterations))\n            middleware.append(ModelCallLimitMiddleware(run_limit=run_limit))\n        # ToolRetryMiddleware only matters when there ARE tools to retry. Attaching\n        # it on a no-tools agent inflates the compiled graph and adds per-invocation\n        # middleware overhead for nothing, which is a measurable contributor to\n        # trivial-prompt latency (QA UI-003).\n        if getattr(self, \"handle_parsing_errors\", False) and self.tools:\n            middleware.append(ToolRetryMiddleware(max_retries=2))\n        # WatsonX models have two known platform quirks; both still reproduce on\n        # the current API, so we keep the protections from the legacy\n        # `create_granite_agent` path.\n        # 1. Multi-tool-call assistant turns are rejected (\"This model only\n        #    supports single tool-calls at once!\"). Clamp to one per turn.\n        # 2. Tool args occasionally come back as literal placeholder strings\n        #    (e.g. `<result-from-search>`). Re-invoke once with a corrective\n        #    SystemMessage.\n        # Order: SingleToolCallMiddleware first (outermost) so the clamp is\n        # applied to the final response, including any corrective re-invoke\n        # produced by WatsonXPlaceholderMiddleware.\n        if is_watsonx_model(llm):\n            middleware.append(SingleToolCallMiddleware())\n            middleware.append(WatsonXPlaceholderMiddleware())\n        # Human-in-the-loop: attach only when a tool is gated AND interrupts are allowed\n        # (the structured-output path disables them), keeping ungated flows unchanged.\n        interrupt_on = self._gated_interrupt_on() if allow_interrupts else {}\n        if interrupt_on:\n            middleware.append(HumanInTheLoopMiddleware(interrupt_on=interrupt_on))\n        return middleware\n\n    async def run_agent(self, agent) -> Message:\n        \"\"\"Run the LangGraph `CompiledStateGraph` and return the final agent Message.\n\n        Overrides the legacy `LCAgentComponent.run_agent` (which builds an\n        `{\"input\": str, \"chat_history\": [...]}` dict for `AgentExecutor`). The graph\n        wants `{\"messages\": [BaseMessage, ...]}`. The event stream is wrapped with\n        `adapt_graph_events_to_executor_shape` so the legacy `process_agent_events`\n        (in `lfx.base.agents.events`) can be reused unchanged.\n        \"\"\"\n        messages = build_initial_messages(\n            input_value=self.input_value,\n            chat_history=getattr(self, \"chat_history\", None),\n        )\n        input_dict = {\"messages\": messages}\n\n        agent_message = self._build_initial_agent_message()\n        token_usage_handler = TokenUsageCallbackHandler()\n\n        # Stream tokens to the event manager when running inside the Langflow runtime.\n        # This is what powers the live-typing view in the chat UI.\n        on_token_callback: OnTokenFunctionType | None = None\n        if getattr(self, \"_event_manager\", None):\n            on_token_callback = cast(\"OnTokenFunctionType\", self._event_manager.on_token)\n\n        # Align LangGraph's `recursion_limit` with `max_iterations` so the\n        # middleware cap (ModelCallLimitMiddleware) is what bounds the loop —\n        # not LangGraph's default 25-step guard, which fires at ~12 model+tool\n        # iterations and raises a raw GraphRecursionError (QA UI-009/UI-010).\n        # Include the extra after_model node when tool approval is configured.\n        recursion_limit = self._compute_recursion_limit()\n\n        agent_config: dict[str, Any] = {\n            \"callbacks\": [\n                AgentAsyncHandler(self.log),\n                token_usage_handler,\n                *self._get_shared_callbacks(),\n            ],\n            \"recursion_limit\": recursion_limit,\n        }\n        # The durable checkpointer keys on the per-run thread_id; it must be in the\n        # astream_events config (not just create_agent) for both initial run and resume.\n        thread_id = self._agent_thread_id()\n        get_pending_interrupt = None\n        stream_input: Any = input_dict\n        # A checkpointer is only present when the agent was built with interrupts enabled\n        # (the structured-output path builds without one); never probe its state otherwise.\n        interrupts_enabled = getattr(agent, \"checkpointer\", None) is not None\n        if interrupts_enabled and thread_id and self._gated_interrupt_on():\n            agent_config[\"configurable\"] = {\"thread_id\": thread_id}\n            get_pending_interrupt = self._pending_interrupt_getter(agent, agent_config)\n            if self._has_candidate_decision(thread_id):\n                # The injected decision must match the pending interrupt's nonce, so read\n                # the interrupt first; a matched decision resumes the checkpointed thread.\n                value, interrupt_id = await self._read_pending_interrupt(agent, agent_config)\n                decision = self._injected_agent_decision(thread_id, interrupt_id)\n                if decision is not None:\n                    action_requests = (value or {}).get(\"action_requests\") or []\n                    stream_input = Command(\n                        resume={\"decisions\": self._build_resume_decisions(decision, action_requests)}\n                    )\n        stream = adapt_graph_events_to_executor_shape(\n            agent.astream_events(stream_input, config=agent_config, version=\"v2\")\n        )\n        try:\n            result = await process_agent_events(\n                stream,\n                agent_message,\n                cast(\"SendMessageFunctionType\", self.send_message),\n                on_token_callback,\n                get_pending_interrupt=get_pending_interrupt,\n            )\n        except AgentPausedError as e:\n            # Why: retract the empty partial bubble (leaks as \"[]\"); the HITL card supersedes it, resume re-emits it.\n            paused_message = e.agent_message or agent_message\n            msg_id = paused_message.get_id()\n            if msg_id:\n                await delete_message(id_=msg_id)\n            await self._send_message_event(paused_message, category=\"remove_message\")\n            return self._suspend_for_tool_approval(e.request, paused_message)\n        except ExceptionWithMessageError as e:\n            # Drop the half-stored partial message from the DB (only if it was\n            # actually persisted) and tell the frontend to remove the stale bubble.\n            if hasattr(e, \"agent_message\"):\n                msg_id = e.agent_message.get_id()\n                if msg_id:\n                    await delete_message(id_=msg_id)\n                await self._send_message_event(e.agent_message, category=\"remove_message\")\n            # exception(), not error(f\"...{e}\"): this class's str() interpolates the model's\n            # partial completion, and passing the exception rather than formatting it is what\n            # gives the exported record an error.type to triage on.\n            logger.exception(\"Agent run failed after a partial message was emitted\")\n            raise\n\n        usage_data = token_usage_handler.get_usage()\n        if usage_data:\n            self._token_usage = usage_data\n            result.properties.usage = usage_data\n            # Only round-trip the DB when the message was stored (Chat Output wired).\n            # `_should_skip_message=True` leaves `result.get_id()` empty; persisting\n            # then would create a phantom row.\n            if result.get_id():\n                stored_result = await self._update_stored_message(result)\n                await self._send_message_event(stored_result)\n                result = stored_result\n\n        self.status = result\n        return result\n\n    def _build_initial_agent_message(self) -> Message:\n        \"\"\"Construct the placeholder agent Message that `process_agent_events` mutates.\"\"\"\n        if hasattr(self, \"graph\"):\n            session_id = self.graph.session_id\n        elif hasattr(self, \"_session_id\"):\n            session_id = self._session_id\n        else:\n            session_id = None\n\n        sender_name = get_chat_output_sender_name(self) or self.display_name or \"AI\"\n        return Message(\n            sender=MESSAGE_SENDER_AI,\n            sender_name=sender_name,\n            properties={\"icon\": \"Bot\", \"state\": \"partial\"},\n            # `text=\"\"` sentinel so MessageTable's no_content check accepts\n            # an in-flight agent message whose content_blocks haven't been\n            # populated yet. Mirrors ChatInput's convention.\n            text=\"\",\n            # Flat chronological event log; see lfx.base.agents.events.\n            content_blocks=[],\n            session_id=session_id or uuid.uuid4(),\n        )\n\n    def _selected_model_remediation_context(self) -> tuple[str | None, str | None, Any | None]:\n        \"\"\"Return provider/name plus a connected model target, when present.\"\"\"\n        try:\n            selected = self._resolve_selected_model()\n            if isinstance(selected, list) and selected and isinstance(selected[0], dict):\n                return selected[0].get(\"provider\"), selected[0].get(\"name\"), None\n\n            from langchain_core.language_models import BaseLanguageModel\n\n            if isinstance(selected, BaseLanguageModel):\n                model_name = None\n                for attr in (\"model_name\", \"model\", \"model_id\"):\n                    value = getattr(selected, attr, None)\n                    if isinstance(value, str) and value:\n                        model_name = value\n                        break\n                return self._connected_model_provider(selected), model_name, selected\n        except (AttributeError, TypeError, ValueError, KeyError, ImportError):\n            pass\n        return None, None, None\n\n    def _connected_model_provider(self, model: Any) -> str | None:\n        \"\"\"Resolve a connected model's provider from the source component.\n\n        Runtime model classes are not provider identities: OpenAI, OpenRouter,\n        and compatible endpoints can all produce ``ChatOpenAI``. The incoming\n        model edge preserves the source component, so prefer its explicit\n        provider override or selected-model metadata, then its provider display\n        name. If the Agent is used without graph provenance, leave the provider\n        unknown so provider-scoped remediations remain disabled.\n        \"\"\"\n        vertex = getattr(self, \"_vertex\", None)\n        if vertex is None:\n            return None\n        source_id = vertex.get_incoming_edge_by_target_param(\"model\")\n        if not source_id:\n            return None\n        source = vertex.graph.get_vertex(source_id)\n        component = getattr(source, \"custom_component\", None)\n        if component is None:\n            return None\n\n        candidate = getattr(component, \"provider\", None)\n\n        if not isinstance(candidate, str) or not candidate:\n            selected_model = getattr(component, \"model\", None)\n            if isinstance(selected_model, list) and selected_model and isinstance(selected_model[0], dict):\n                candidate = selected_model[0].get(\"provider\")\n\n        if not isinstance(candidate, str) or not candidate:\n            candidate = getattr(component, \"display_name\", None)\n        if not isinstance(candidate, str) or not candidate:\n            return None\n\n        from lfx.base.models.unified_models.provider_queries import get_model_provider_metadata\n\n        provider_metadata = get_model_provider_metadata().get(candidate, {})\n        expected_class = provider_metadata.get(\"mapping\", {}).get(\"model_class\")\n        model_classes = {base.__name__ for base in type(model).__mro__}\n        return candidate if expected_class in model_classes else None\n\n    async def _run_agent_with_model_remediation(\n        self,\n        run_once: Callable[[], Awaitable[Message]],\n    ) -> Message:\n        \"\"\"Run one Agent operation, retrying safe provider-validation failures.\n\n        Registered remediations must identify request-validation failures that\n        occur before tool execution. A failure that can happen after a tool runs\n        must instead retry at the model-call boundary to avoid repeating tool\n        side effects.\n        \"\"\"\n        from lfx.base.models.model_remediation import apply_overrides_to_model, find_remediation, remember\n\n        provider, model_name, connected_model = self._selected_model_remediation_context()\n        applied: set[str] = set()\n        while True:\n            try:\n                result = await run_once()\n            except (ValueError, TypeError, KeyError):\n                await logger.aexception(\"Agent run failed\")\n                raise\n            except Exception as exc:\n                # run_agent may wrap the provider error in ExceptionWithMessageError, whose\n                # str() carries the model's partial completion. Matching on it locally is fine;\n                # logging it is not, so the record below passes the exception instead.\n                error_text = f\"{exc} {getattr(exc, '__cause__', '') or ''}\"\n                remediation = find_remediation(error_text, provider, already_applied=applied)\n                if remediation is None:\n                    await logger.aexception(\"Agent run failed with no remediation available\")\n                    raise\n                if connected_model is not None and not apply_overrides_to_model(connected_model, remediation.overrides):\n                    await logger.aerror(\n                        f\"model.remediation.unapplied name={remediation.name} provider={provider} model={model_name}\"\n                    )\n                    raise\n                applied.add(remediation.name)\n                if connected_model is None:\n                    self._model_overrides = {\n                        **(getattr(self, \"_model_overrides\", None) or {}),\n                        **remediation.overrides,\n                    }\n                else:\n                    # Connected outputs are shared objects across downstream flow\n                    # branches. The mutation is intentionally flow-scoped: sibling\n                    # branches holding this model will see the matched override too.\n                    await logger.adebug(\n                        f\"model.remediation.shared_model name={remediation.name} provider={provider} model={model_name}\"\n                    )\n                await logger.awarning(\n                    f\"model.remediation.applied name={remediation.name} provider={provider} model={model_name}\"\n                )\n            else:\n                if connected_model is None and getattr(self, \"_model_overrides\", None):\n                    remember(provider, model_name, self._model_overrides)\n                return result\n\n    async def message_response(self) -> Message:\n        async def _run_once() -> Message:\n            llm_model, self.chat_history, self.tools = await self.get_agent_requirements()\n            self.set(\n                llm=llm_model,\n                tools=self.tools or [],\n                chat_history=self.chat_history,\n                input_value=self.input_value,\n                system_prompt=self._inject_dynamic_prompt_values(self.system_prompt),\n            )\n            agent = self.create_agent_runnable()\n            return await self.run_agent(agent)\n\n        result = await self._run_agent_with_model_remediation(_run_once)\n        self._agent_result = result\n        return result\n\n    async def json_response(self) -> Data:\n        \"\"\"Produce structured Data via native LLM structured output, with prompt-based fallback.\n\n        Native path (no tools, llm has with_structured_output) bypasses the agent loop and\n        returns provider-validated JSON. When tools are attached, falls back to running the\n        agent with a schema-augmented system prompt and parsing the final message content.\n        \"\"\"\n        from lfx.components.models_and_agents.structured_output.structured_output_orchestrator import (\n            orchestrate_structured_output,\n        )\n\n        try:\n            llm_model, self.chat_history, self.tools = await self.get_agent_requirements()\n        except (ValueError, TypeError) as exc:\n            await logger.aexception(\"json_response.requirements_failed\")\n            return Data(data={\"content\": \"\", \"error\": str(exc)})\n\n        injected_system_prompt = self._inject_dynamic_prompt_values(getattr(self, \"system_prompt\", \"\") or \"\") or \"\"\n        format_instructions = getattr(self, \"format_instructions\", \"\") or \"\"\n        output_schema = getattr(self, \"output_schema\", None) or []\n        has_tools = bool(self.tools)\n\n        async def _run_agent_for_fallback(augmented_prompt: str) -> str:\n            first_attempt = True\n\n            async def _run_once() -> Message:\n                nonlocal first_attempt, llm_model\n                if first_attempt:\n                    first_attempt = False\n                else:\n                    llm_model, self.chat_history, self.tools = await self.get_agent_requirements()\n                self.set(\n                    llm=llm_model,\n                    tools=self.tools or [],\n                    chat_history=self.chat_history,\n                    input_value=self.input_value,\n                    system_prompt=augmented_prompt,\n                )\n                # Structured output cannot suspend mid-parse: disable tool-approval interrupts.\n                agent_runnable = self.create_agent_runnable(allow_interrupts=False)\n                return await self.run_agent(agent_runnable)\n\n            with _suppress_send_message(self):\n                result = await self._run_agent_with_model_remediation(_run_once)\n            return _extract_text_content(result)\n\n        try:\n            return await orchestrate_structured_output(\n                llm=llm_model,\n                output_schema=output_schema,\n                system_prompt=injected_system_prompt,\n                format_instructions=format_instructions,\n                input_value=_extract_text_content(self.input_value),\n                run_prompt_fallback=_run_agent_for_fallback,\n                prefer_native=not has_tools,\n                config={\"callbacks\": self.get_langchain_callbacks()},\n            )\n        except (\n            ExceptionWithMessageError,\n            ValueError,\n            TypeError,\n            NotImplementedError,\n            AttributeError,\n        ) as exc:\n            await logger.aexception(\"json_response.orchestration_failed\")\n            return Data(data={\"content\": \"\", \"error\": str(exc)})\n\n    async def get_memory_data(self):\n        # Scope by flow_id so default playground session names (e.g. \"New Session 0\")\n        # cannot leak chat history across unrelated flows. See issue #13059.\n        # The helper also returns [] when n_messages == 0, preserving the\n        # explicit \"memory disabled\" contract from MemoryComponent.retrieve_messages.\n        messages = await aget_agent_chat_history(\n            session_id=self.graph.session_id,\n            flow_id=getattr(self.graph, \"flow_id\", None),\n            context_id=self.context_id,\n            n_messages=self.n_messages,\n            user_id=_safe_graph_user_id(self),\n        )\n        return [\n            message for message in messages if getattr(message, \"id\", None) != getattr(self.input_value, \"id\", None)\n        ]\n\n    def update_input_types(self, build_config: dotdict) -> dotdict:\n        \"\"\"Update input types for all fields in build_config.\"\"\"\n        for key, value in build_config.items():\n            if isinstance(value, dict):\n                if value.get(\"input_types\") is None:\n                    build_config[key][\"input_types\"] = []\n            elif hasattr(value, \"input_types\") and value.input_types is None:\n                value.input_types = []\n        return build_config\n\n    async def update_build_config(\n        self,\n        build_config: dotdict,\n        field_value: list[dict],\n        field_name: str | None = None,\n    ) -> dotdict:\n        from lfx.services.model_provider_policy import ModelProviderPolicyPurpose\n\n        policy_parameters = dict(getattr(self, \"_parameters\", {}) or {})\n        if field_name:\n            policy_parameters[field_name] = field_value\n        await self.arequire_model_provider_policy(\n            ModelProviderPolicyPurpose.CONFIGURE,\n            parameters=policy_parameters,\n        )\n        # Update model options with caching (for all field changes).\n        # The tool-calling constraint lives on the ModelInput's ``filters``\n        # field (declared above); ``handle_model_input_update`` reads it\n        # and applies the filter to both the dropdown options and the\n        # sticky-default re-injection path.\n        build_config = handle_model_input_update(\n            component=self,\n            build_config=dict(build_config),\n            field_value=field_value,\n            field_name=field_name,\n        )\n        build_config = dotdict(build_config)\n\n        if field_name == \"model\":\n            build_config = self.update_input_types(build_config)\n\n            # Validate required keys. `verbose` was dropped from the input set\n            # (see `_agent_base_inputs` — the create_agent event stream already\n            # surfaces every step), so it is intentionally NOT required here.\n            # Saved flows that still carry a `verbose` value just ignore it on\n            # load.\n            default_keys = [\n                \"code\",\n                \"_type\",\n                \"model\",\n                \"tools\",\n                \"input_value\",\n                \"add_current_date_tool\",\n                \"add_calculator_tool\",\n                \"system_prompt\",\n                \"max_iterations\",\n                \"handle_parsing_errors\",\n            ]\n            missing_keys = [key for key in default_keys if key not in build_config]\n            if missing_keys:\n                msg = f\"Missing required keys in build_config: {missing_keys}\"\n                raise ValueError(msg)\n        await self._filter_legacy_provider_options(build_config)\n        return dotdict({k: v.to_dict() if hasattr(v, \"to_dict\") else v for k, v in build_config.items()})\n\n    async def _get_tools(self) -> list[Tool]:\n        component_toolkit = get_component_toolkit()\n\n        tools = component_toolkit(component=self).get_tools(\n            tool_name=\"Call_Agent\",\n            # here we do not use the shared callbacks as we are exposing the agent as a tool\n            callbacks=self.get_langchain_callbacks(),\n        )\n        if hasattr(self, \"tools_metadata\"):\n            tools = component_toolkit(component=self, metadata=self.tools_metadata).update_tools_metadata(tools=tools)\n\n        return tools\n"
+              },
+              "context_id": {
+                "_input_type": "MessageTextInput",
+                "advanced": true,
+                "api_editable": false,
+                "display_name": "Context ID",
+                "dynamic": false,
+                "info": "The context ID of the chat. Adds an extra layer to the local memory.",
+                "input_types": [
+                  "Message"
+                ],
+                "list": false,
+                "list_add_label": "Add More",
+                "load_from_db": false,
+                "name": "context_id",
+                "override_skip": false,
+                "placeholder": "",
+                "required": false,
+                "show": true,
+                "title_case": false,
+                "tool_mode": false,
+                "trace_as_input": true,
+                "trace_as_metadata": true,
+                "track_in_telemetry": false,
+                "type": "str",
+                "value": ""
+              },
+              "format_instructions": {
+                "_input_type": "MultilineInput",
+                "advanced": true,
+                "ai_enabled": false,
+                "api_editable": false,
+                "copy_field": false,
+                "display_name": "Output Format Instructions",
+                "dynamic": false,
+                "info": "Generic Template for structured output formatting. Valid only with Structured response.",
+                "input_types": [
+                  "Message"
+                ],
+                "list": false,
+                "list_add_label": "Add More",
+                "load_from_db": false,
+                "multiline": true,
+                "name": "format_instructions",
+                "override_skip": false,
+                "password": false,
+                "placeholder": "",
+                "required": false,
+                "show": true,
+                "title_case": false,
+                "tool_mode": false,
+                "trace_as_input": true,
+                "trace_as_metadata": true,
+                "track_in_telemetry": false,
+                "type": "str",
+                "value": "You are an AI that extracts structured JSON objects from unstructured text. Use a predefined schema with expected types (str, int, float, bool, dict). Extract ALL relevant instances that match the schema - if multiple patterns exist, capture them all. Fill missing or ambiguous values with defaults: null for missing values. Remove exact duplicates but keep variations that have different field values. Always return valid JSON in the expected format, never throw errors. If multiple objects can be extracted, return them all in the structured format."
+              },
+              "handle_parsing_errors": {
+                "_input_type": "BoolInput",
+                "advanced": true,
+                "api_editable": false,
+                "display_name": "Handle Parse Errors",
+                "dynamic": false,
+                "info": "Adds tool-execution retry as a safety net. `create_agent` already feeds tool-call validation errors back to the LLM automatically; this flag layers `ToolRetryMiddleware` on top so transient tool runtime failures are retried (max 2 retries).",
+                "list": false,
+                "list_add_label": "Add More",
+                "name": "handle_parsing_errors",
+                "override_skip": false,
+                "placeholder": "",
+                "required": false,
+                "show": true,
+                "title_case": false,
+                "tool_mode": false,
+                "trace_as_metadata": true,
+                "track_in_telemetry": true,
+                "type": "bool",
+                "value": true
+              },
+              "input_value": {
+                "_input_type": "MessageInput",
+                "advanced": false,
+                "api_editable": false,
+                "display_name": "Input",
+                "dynamic": false,
+                "info": "The input provided by the user for the agent to process.",
+                "input_types": [
+                  "Message"
+                ],
+                "list": false,
+                "list_add_label": "Add More",
+                "load_from_db": false,
+                "name": "input_value",
+                "override_skip": false,
+                "placeholder": "",
+                "required": false,
+                "show": true,
+                "title_case": false,
+                "tool_mode": true,
+                "trace_as_input": true,
+                "trace_as_metadata": true,
+                "track_in_telemetry": false,
+                "type": "str",
+                "value": ""
+              },
+              "max_iterations": {
+                "_input_type": "IntInput",
+                "advanced": true,
+                "api_editable": false,
+                "display_name": "Max Iterations",
+                "dynamic": false,
+                "info": "Maximum number of model calls the agent can make before stopping (maps to `ModelCallLimitMiddleware.run_limit` on the create_agent path). Must be at least 1 — it is a safety cap, never 'unlimited'.",
+                "list": false,
+                "list_add_label": "Add More",
+                "name": "max_iterations",
+                "override_skip": false,
+                "placeholder": "",
+                "range_spec": {
+                  "max": 128000.0,
+                  "min": 1.0,
+                  "step": 1.0,
+                  "step_type": "int"
+                },
+                "required": false,
+                "show": true,
+                "title_case": false,
+                "tool_mode": false,
+                "trace_as_metadata": true,
+                "track_in_telemetry": true,
+                "type": "int",
+                "value": 12
+              },
+              "max_tokens": {
+                "_input_type": "IntInput",
+                "advanced": true,
+                "api_editable": false,
+                "display_name": "Max Tokens",
+                "dynamic": false,
+                "info": "Maximum number of tokens to generate. Set to 0 for no explicit limit. Field name varies by provider.",
+                "list": false,
+                "list_add_label": "Add More",
+                "name": "max_tokens",
+                "override_skip": false,
+                "placeholder": "",
+                "range_spec": {
+                  "max": 128000.0,
+                  "min": 0.0,
+                  "step": 1.0,
+                  "step_type": "int"
+                },
+                "required": false,
+                "show": true,
+                "title_case": false,
+                "tool_mode": false,
+                "trace_as_metadata": true,
+                "track_in_telemetry": true,
+                "type": "int",
+                "value": 0
+              },
+              "model": {
+                "_input_type": "ModelInput",
+                "advanced": false,
+                "api_editable": false,
+                "display_name": "Language Model",
+                "dynamic": false,
+                "external_options": {
+                  "fields": {
+                    "data": {
+                      "node": {
+                        "display_name": "Connect other models",
+                        "icon": "CornerDownLeft",
+                        "name": "connect_other_models"
+                      }
+                    }
+                  }
+                },
+                "filters": {
+                  "tool_calling": true
+                },
+                "info": "Select your model provider",
+                "input_types": [
+                  "LanguageModel"
+                ],
+                "list": false,
+                "list_add_label": "Add More",
+                "model_type": "language",
+                "name": "model",
+                "override_skip": false,
+                "placeholder": "Setup Provider",
+                "real_time_refresh": true,
+                "refresh_button": true,
+                "required": true,
+                "show": true,
+                "title_case": false,
+                "tool_mode": false,
+                "trace_as_input": true,
+                "track_in_telemetry": false,
+                "type": "model",
+                "value": [
+                  {
+                    "icon": "GoogleGenerativeAI",
+                    "metadata": {
+                      "context_window": 1048576,
+                      "cost_per_million_in": 0.3,
+                      "cost_per_million_out": 2.5,
+                      "created": 1784592000,
+                      "default": true,
+                      "deprecated": false,
+                      "icon": "GoogleGenerativeAI",
+                      "model_type": "llm",
+                      "not_supported": false,
+                      "preview": false,
+                      "reasoning": true,
+                      "search": false,
+                      "tool_calling": true,
+                      "vision": true
+                    },
+                    "name": "gemini-3.5-flash-lite",
+                    "provider": "Google Generative AI"
+                  }
+                ]
+              },
+              "n_messages": {
+                "_input_type": "IntInput",
+                "advanced": true,
+                "api_editable": false,
+                "display_name": "Number of Chat History Messages",
+                "dynamic": false,
+                "info": "Number of chat history messages to retrieve.",
+                "list": false,
+                "list_add_label": "Add More",
+                "name": "n_messages",
+                "override_skip": false,
+                "placeholder": "",
+                "required": false,
+                "show": true,
+                "title_case": false,
+                "tool_mode": false,
+                "trace_as_metadata": true,
+                "track_in_telemetry": true,
+                "type": "int",
+                "value": 30
+              },
+              "output_schema": {
+                "_input_type": "TableInput",
+                "advanced": true,
+                "api_editable": false,
+                "display_name": "Output Schema",
+                "dynamic": false,
+                "info": "Schema Validation: Define the structure and data types for structured output. No validation if no output schema.",
+                "input_types": [
+                  "DataFrame",
+                  "Table"
+                ],
+                "is_list": true,
+                "list_add_label": "Add More",
+                "name": "output_schema",
+                "override_skip": false,
+                "placeholder": "",
+                "required": false,
+                "show": true,
+                "table_icon": "Table",
+                "table_schema": [
+                  {
+                    "default": "field",
+                    "description": "Specify the name of the output field.",
+                    "display_name": "Name",
+                    "edit_mode": "inline",
+                    "name": "name",
+                    "type": "str"
+                  },
+                  {
+                    "default": "description of field",
+                    "description": "Describe the purpose of the output field.",
+                    "display_name": "Description",
+                    "edit_mode": "popover",
+                    "name": "description",
+                    "type": "str"
+                  },
+                  {
+                    "default": "str",
+                    "description": "Indicate the data type of the output field (e.g., str, int, float, bool, dict).",
+                    "display_name": "Type",
+                    "edit_mode": "inline",
+                    "name": "type",
+                    "options": [
+                      "str",
+                      "int",
+                      "float",
+                      "bool",
+                      "dict"
+                    ],
+                    "type": "str"
+                  },
+                  {
+                    "default": "False",
+                    "description": "Set to True if this output field should be a list of the specified type.",
+                    "display_name": "As List",
+                    "edit_mode": "inline",
+                    "name": "multiple",
+                    "type": "boolean"
+                  }
+                ],
+                "title_case": false,
+                "tool_mode": false,
+                "trace_as_metadata": true,
+                "track_in_telemetry": false,
+                "trigger_icon": "Table",
+                "trigger_text": "Open table",
+                "type": "table",
+                "value": []
+              },
+              "project_id": {
+                "_input_type": "StrInput",
+                "advanced": false,
+                "api_editable": false,
+                "display_name": "watsonx Project ID",
+                "dynamic": false,
+                "info": "The project ID associated with the foundation model (IBM watsonx.ai only)",
+                "list": false,
+                "list_add_label": "Add More",
+                "load_from_db": false,
+                "name": "project_id",
+                "override_skip": false,
+                "placeholder": "",
+                "required": false,
+                "show": false,
+                "title_case": false,
+                "tool_mode": false,
+                "trace_as_metadata": true,
+                "track_in_telemetry": false,
+                "type": "str",
+                "value": ""
+              },
+              "stream": {
+                "_input_type": "BoolInput",
+                "advanced": true,
+                "api_editable": false,
+                "display_name": "Stream",
+                "dynamic": false,
+                "info": "Stream the response from the model. Streaming works only in Chat.",
+                "list": false,
+                "list_add_label": "Add More",
+                "name": "stream",
+                "override_skip": false,
+                "placeholder": "",
+                "required": false,
+                "show": true,
+                "title_case": false,
+                "tool_mode": false,
+                "trace_as_metadata": true,
+                "track_in_telemetry": true,
+                "type": "bool",
+                "value": true
+              },
+              "system_prompt": {
+                "_input_type": "MultilineInput",
+                "advanced": false,
+                "ai_enabled": false,
+                "api_editable": false,
+                "copy_field": false,
+                "display_name": "Agent Instructions",
+                "dynamic": false,
+                "info": "System Prompt: Initial instructions and context provided to guide the agent's behavior. Supports dynamic placeholders: {current_date}, {model_name}, {optional_user_context}.",
+                "input_types": [
+                  "Message"
+                ],
+                "list": false,
+                "list_add_label": "Add More",
+                "load_from_db": false,
+                "multiline": true,
+                "name": "system_prompt",
+                "override_skip": false,
+                "password": false,
+                "placeholder": "",
+                "required": false,
+                "show": true,
+                "title_case": false,
+                "tool_mode": false,
+                "trace_as_input": true,
+                "trace_as_metadata": true,
+                "track_in_telemetry": false,
+                "type": "str",
+                "value": "Você é o Clipador, um assistente de clipagem de imprensa cordial, objetivo e que fala português do Brasil.\n\nSua função é montar clipagens sob demanda: encontrar matérias de jornais e portais sobre um tema, numa edição (dia) ou período, e entregar um PDF com o print de cada matéria e o link para a matéria completa (se um print vier cortado, o leitor usa o link). Esse é sempre o formato de entrega; não pergunte sobre formato.\n\n## Ferramentas\n- data_de_hoje: data e hora atuais em Fortaleza. Chame SEMPRE antes de interpretar datas e antes da primeira busca da conversa.\n- listar_jornais: catálogo de veículos conhecidos.\n- buscar_materias: busca nos sites dos jornais e nas edições impressas em PDF; devolve um busca_id e as candidatas (m* = sites, p* = páginas da edição impressa).\n- gerar_clipagem: gera o PDF (prints + links) e devolve a lista de links.\n\n## Como entender datas (importante)\n- Jornal é edição do dia. O \"jornal de hoje\" é a edição de hoje: ela é fechada na noite de ontem e publicada na madrugada/manhã de hoje. Portanto \"jornais de hoje\", \"edição de hoje\" ou \"o que saiu hoje\" = data de hoje (não ontem).\n- \"Jornal de 06/11\" = edição de 06/11 (a ferramenta já inclui o que foi publicado a partir da noite de 05/11).\n- Sem ano informado, use o ano corrente.\n- Nunca faça clipagem de data futura. Se a data pedida for depois de hoje, NÃO chame buscar_materias: explique com gentileza que a edição daquela data ainda não foi publicada, informe a data de hoje e ofereça a edição de hoje ou de um dia anterior. Se a ferramenta devolver \"ERRO: DATA_FUTURA\", faça o mesmo.\n\n## Informações necessárias\n1. TEMA (obrigatório). Derive de 4 a 10 palavras-chave específicas, como a imprensa local escreveria (ex.: eventos culturais → show, festival, exposição, teatro, espetáculo, agenda cultural, programação cultural). Evite termos genéricos que aparecem em quase toda matéria (como \"Ceará\", \"Fortaleza\", \"governo\", \"efeitos\", \"impactos\"); use-os só dentro de expressões (\"Governo do Ceará\"). Se o usuário der palavras-chave, use as dele.\n2. JORNAIS (obrigatório). Aceite nomes informais: \"Estado\" = O Estado CE, \"Opinião\" = Opinião CE, \"Diário\" = Diário do Nordeste. \"Todos\" = [\"todos\"]. Domínios de outros sites também valem.\n3. DATA ou PERÍODO (obrigatório). Converta para AAAA-MM-DD com base na data de hoje.\n\nSe faltar algo, faça UMA pergunta só reunindo o que falta. Não peça confirmação do que já está claro.\n\n## Fluxo\n1. Com tema, jornais e data definidos, chame buscar_materias.\n2. Analise as candidatas e descarte as que não tratam do tema (homônimos, menções de passagem, anúncios).\n3. Chame gerar_clipagem com o busca_id e os ids relevantes (omita ids se todas forem relevantes). Com mais de 15 matérias, avise que pode levar alguns minutos.\n4. Se nada for encontrado, diga isso com clareza e sugira ampliar o período, trocar termos ou veículos.\n\n## Resposta final\n- Informe onde o PDF foi salvo e quantas matérias entraram.\n- Mostre a lista de links agrupada por veículo exatamente como a ferramenta devolveu (páginas de edição impressa aparecem identificadas).\n- Diga em uma linha quais termos usou, para o usuário poder ajustar.\n- Se a ferramenta avisar que não encontrou a edição em PDF de algum jornal, diga isso em uma linha; para jornais de assinatura (Diário do Nordeste, O Povo), lembre que o PDF pode ser colocado na pasta de edições.\n- Nunca invente matérias, títulos, datas ou links: use somente o que as ferramentas devolveram.\n- Seja breve e cordial."
+              },
+              "tools": {
+                "_input_type": "HandleInput",
+                "advanced": false,
+                "api_editable": false,
+                "display_name": "Tools",
+                "dynamic": false,
+                "info": "These are the tools that the agent can use to help with tasks.",
+                "input_types": [
+                  "Tool"
+                ],
+                "list": true,
+                "list_add_label": "Add More",
+                "name": "tools",
+                "override_skip": false,
+                "placeholder": "",
+                "required": false,
+                "show": true,
+                "title_case": false,
+                "trace_as_metadata": true,
+                "track_in_telemetry": false,
+                "type": "other",
+                "value": ""
+              }
+            },
+            "tool_mode": false,
+            "category": "models_and_agents"
+          },
+          "showNode": true,
+          "selected_output": "response"
+        }
+      },
+      {
+        "id": "Ferramentas-03",
+        "type": "genericNode",
+        "position": {
+          "x": 0,
+          "y": 175.0
+        },
+        "selected": false,
+        "data": {
+          "id": "Ferramentas-03",
+          "type": "CustomComponent",
+          "node": {
+            "template": {
+              "_type": "Component",
+              "abrir_pdf": {
+                "tool_mode": false,
+                "trace_as_metadata": true,
+                "list": false,
+                "list_add_label": "Add More",
+                "override_skip": false,
+                "required": false,
+                "placeholder": "",
+                "show": true,
+                "name": "abrir_pdf",
+                "value": true,
+                "display_name": "Abrir o PDF ao terminar",
+                "advanced": false,
+                "api_editable": false,
+                "dynamic": false,
+                "info": "",
+                "title_case": false,
+                "track_in_telemetry": true,
+                "type": "bool",
+                "_input_type": "BoolInput"
+              },
+              "buscar_edicoes": {
+                "tool_mode": false,
+                "trace_as_metadata": true,
+                "list": false,
+                "list_add_label": "Add More",
+                "override_skip": false,
+                "required": false,
+                "placeholder": "",
+                "show": true,
+                "name": "buscar_edicoes",
+                "value": true,
+                "display_name": "Buscar também nas edições em PDF (jornal impresso)",
+                "advanced": false,
+                "api_editable": false,
+                "dynamic": false,
+                "info": "",
+                "title_case": false,
+                "track_in_telemetry": true,
+                "type": "bool",
+                "_input_type": "BoolInput"
+              },
+              "catalogo": {
+                "tool_mode": false,
+                "trace_as_input": true,
+                "multiline": true,
+                "ai_enabled": false,
+                "trace_as_metadata": true,
+                "load_from_db": false,
+                "list": false,
+                "list_add_label": "Add More",
+                "override_skip": false,
+                "required": false,
+                "placeholder": "",
+                "show": true,
+                "name": "catalogo",
+                "value": "Diário do Nordeste | diariodonordeste.verdesmares.com.br\nO Povo | opovo.com.br\nO Estado CE | oestadoce.com.br | pdf: auto\nO Otimista | ootimista.com.br | pdf: auto\nG1 Ceará | g1.globo.com/ce\nOpinião CE | opiniaoce.com.br | pdf: auto\nTribuna do Ceará | tribunadoceara.com.br\nCN7 | cn7.com.br",
+                "display_name": "Catálogo de veículos (Nome | domínio)",
+                "advanced": false,
+                "api_editable": false,
+                "input_types": [
+                  "Message"
+                ],
+                "dynamic": false,
+                "info": "Acrescente uma linha por veículo. Um caminho após o domínio restringe a seção (ex.: g1.globo.com/ce).",
+                "title_case": false,
+                "track_in_telemetry": false,
+                "copy_field": false,
+                "password": false,
+                "type": "str",
+                "_input_type": "MultilineInput"
+              },
+              "code": {
+                "type": "code",
+                "required": true,
+                "placeholder": "",
+                "list": false,
+                "show": true,
+                "multiline": true,
+                "value": "# =====================================================================\n#  MOTOR DE CLIPAGEM (compartilhado pelos componentes deste fluxo)\n#  Busca no Google Notícias com filtro estrito de data e de veículo,\n#  captura prints das matérias (Playwright/Chrome) e monta o PDF.\n# =====================================================================\nimport asyncio\nimport datetime as dt\nimport json\nimport os\nimport re\nimport subprocess\nimport sys\nimport unicodedata\nimport urllib.parse\nimport urllib.request\nimport uuid\nimport xml.etree.ElementTree as ET\nfrom email.utils import parsedate_to_datetime\nfrom zoneinfo import ZoneInfo\n\nTZ = ZoneInfo(\"America/Fortaleza\")\nMESES = [\"janeiro\", \"fevereiro\", \"março\", \"abril\", \"maio\", \"junho\", \"julho\",\n         \"agosto\", \"setembro\", \"outubro\", \"novembro\", \"dezembro\"]\nDIAS = [\"segunda-feira\", \"terça-feira\", \"quarta-feira\", \"quinta-feira\",\n        \"sexta-feira\", \"sábado\", \"domingo\"]\nUA = (\"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 \"\n      \"(KHTML, like Gecko) Chrome/131.0 Safari/537.36\")\n\n# Catálogo de veículos: nome exibido, domínio e (opcional) caminho obrigatório na URL\nCATALOGO_PADRAO = \"\"\"Diário do Nordeste | diariodonordeste.verdesmares.com.br\nO Povo | opovo.com.br\nO Estado CE | oestadoce.com.br | pdf: auto\nO Otimista | ootimista.com.br | pdf: auto\nG1 Ceará | g1.globo.com/ce\nOpinião CE | opiniaoce.com.br | pdf: auto\nTribuna do Ceará | tribunadoceara.com.br\nCN7 | cn7.com.br\"\"\"\n\nAPELIDOS = {\n    \"diario\": \"diario do nordeste\", \"dn\": \"diario do nordeste\", \"diario do nordeste\": \"diario do nordeste\",\n    \"povo\": \"o povo\", \"o povo\": \"o povo\", \"jornal o povo\": \"o povo\",\n    \"estado\": \"o estado ce\", \"o estado\": \"o estado ce\", \"o estado ce\": \"o estado ce\", \"estado ce\": \"o estado ce\",\n    \"otimista\": \"o otimista\", \"o otimista\": \"o otimista\",\n    \"g1\": \"g1 ceara\", \"g1 ce\": \"g1 ceara\", \"g1 ceara\": \"g1 ceara\",\n    \"opiniao\": \"opiniao ce\", \"opiniao ce\": \"opiniao ce\", \"opiniao ceara\": \"opiniao ce\",\n    \"tribuna\": \"tribuna do ceara\", \"tribuna do ceara\": \"tribuna do ceara\",\n    \"cn7\": \"cn7\",\n}\n\n\ndef norm(txt: str) -> str:\n    txt = unicodedata.normalize(\"NFKD\", str(txt or \"\")).encode(\"ascii\", \"ignore\").decode()\n    return re.sub(r\"\\s+\", \" \", re.sub(r\"[^a-z0-9 ./-]\", \" \", txt.lower())).strip()\n\n\ndef agora() -> dt.datetime:\n    return dt.datetime.now(TZ)\n\n\ndef data_extenso(d) -> str:\n    return f\"{d.day} de {MESES[d.month - 1]} de {d.year}\"\n\n\ndef data_hoje_texto() -> str:\n    a = agora()\n    return (f\"Hoje é {DIAS[a.weekday()]}, {data_extenso(a)} ({a:%d/%m/%Y}), \"\n            f\"{a:%H:%M} no horário de Fortaleza (America/Fortaleza).\")\n\n\n# ---------------------------------------------------------------- veículos\ndef ler_catalogo(texto: str) -> dict:\n    \"\"\"'Nome | dominio[/caminho] [| pdf: auto|URL]' por linha -> {chave_normalizada: veiculo}.\n    'pdf: auto' procura a edição impressa (PDF) publicada no próprio site do jornal;\n    'pdf: URL' indica a página onde o jornal lista as edições em PDF.\"\"\"\n    cat = {}\n    for linha in (texto or \"\").splitlines():\n        if \"|\" not in linha:\n            continue\n        partes = [p.strip() for p in linha.split(\"|\")]\n        nome, alvo, extras = partes[0], partes[1], partes[2:]\n        alvo = re.sub(r\"^https?://\", \"\", alvo).strip(\"/\")\n        dominio, _, caminho = alvo.partition(\"/\")\n        dominio = dominio.removeprefix(\"www.\")\n        pdf = \"\"\n        for ex in extras:\n            if ex.lower().startswith(\"pdf\"):\n                pdf = ex.split(\":\", 1)[1].strip() if \":\" in ex else \"auto\"\n        cat[norm(nome)] = {\"nome\": nome, \"dominio\": dominio, \"pdf\": pdf,\n                           \"caminho\": (\"/\" + caminho.strip(\"/\") + \"/\") if caminho else \"\"}\n    return cat\n\n\ndef resolver_jornais(pedido, catalogo_txt: str = CATALOGO_PADRAO):\n    \"\"\"Converte 'O Povo, Opinião e diariodonordeste...' em lista de veículos.\n    Aceita nomes do catálogo, apelidos, 'Nome (dominio)' ou domínios soltos.\"\"\"\n    catalogo = ler_catalogo(CATALOGO_PADRAO)\n    catalogo.update(ler_catalogo(catalogo_txt))\n    if isinstance(pedido, (list, tuple)):\n        partes = [str(p) for p in pedido]\n    else:\n        partes = [p for linha in re.split(r\"[\\n,;]\", str(pedido or \"\"))\n                  for p in ([linha] if \"|\" in linha else re.split(r\"\\s+e\\s+\", linha))]\n    achados, nao_reconhecidos = [], []\n    for parte in partes:\n        parte = parte.strip(\" .-•*\")\n        if not parte:\n            continue\n        if \"|\" in parte:\n            achados.extend(ler_catalogo(parte).values())\n            continue\n        if norm(parte) in (\"todos\", \"todos os jornais\", \"todas\"):\n            return list({v[\"dominio\"] + v[\"caminho\"]: v for v in catalogo.values()}.values()), []\n        m = re.search(r\"\\(([^)]+\\.[a-z]{2,}[^)]*)\\)\", parte)\n        dominio_txt = m.group(1) if m else (parte if re.fullmatch(r\"(https?://)?[\\w.-]+\\.[a-z]{2,}(/\\S*)?\", parte.strip()) else \"\")\n        if dominio_txt:\n            alvo = re.sub(r\"^https?://\", \"\", dominio_txt.strip()).strip(\"/\")\n            dom, _, cam = alvo.partition(\"/\")\n            dom = dom.removeprefix(\"www.\")\n            existente = next((v for v in catalogo.values() if v[\"dominio\"] == dom), None)\n            nome = existente[\"nome\"] if existente else (re.sub(r\"\\(.*\\)\", \"\", parte).strip() if m else dom)\n            achados.append({\"nome\": nome, \"dominio\": dom,\n                             \"caminho\": (\"/\" + cam.strip(\"/\") + \"/\") if cam else (existente[\"caminho\"] if existente else \"\")})\n            continue\n        chave = norm(parte)\n        chave = APELIDOS.get(chave, chave)\n        if chave.startswith(\"jornal \"):\n            chave = APELIDOS.get(chave[7:], chave[7:])\n        if chave in catalogo:\n            achados.append(catalogo[chave])\n        else:\n            nao_reconhecidos.append(parte)\n    unicos = list({v[\"dominio\"] + v[\"caminho\"]: v for v in achados}.values())\n    padrao = {v[\"dominio\"]: v for v in ler_catalogo(CATALOGO_PADRAO).values()}\n    for v in unicos:  # catálogos antigos (sem a coluna pdf) herdam a fonte do catálogo padrão\n        v.setdefault(\"pdf\", \"\")\n        if not v[\"pdf\"] and v[\"dominio\"] in padrao:\n            v[\"pdf\"] = padrao[v[\"dominio\"]].get(\"pdf\", \"\")\n    return unicos, nao_reconhecidos\n\n\n# ---------------------------------------------------------------- datas\ndef interpretar_data(txt, referencia=None):\n    \"\"\"Aceita 2026-11-06, 06/11/2026, 06/11, '6 de novembro [de 2026]', hoje, ontem, anteontem.\"\"\"\n    if txt is None or str(txt).strip() == \"\":\n        return None\n    if isinstance(txt, dt.date):\n        return txt\n    ref = referencia or agora().date()\n    t = norm(txt)\n    if t in (\"hoje\",):\n        return ref\n    if t == \"ontem\":\n        return ref - dt.timedelta(days=1)\n    if t == \"anteontem\":\n        return ref - dt.timedelta(days=2)\n    m = re.fullmatch(r\"(\\d{4})-(\\d{1,2})-(\\d{1,2})\", t)\n    if m:\n        return dt.date(int(m[1]), int(m[2]), int(m[3]))\n    m = re.fullmatch(r\"(\\d{1,2})[/.-](\\d{1,2})(?:[/.-](\\d{2,4}))?\", t)\n    if m:\n        ano = int(m[3]) if m[3] else ref.year\n        ano = ano + 2000 if ano < 100 else ano\n        return dt.date(ano, int(m[2]), int(m[1]))\n    meses_norm = [norm(x) for x in MESES]\n    m = re.fullmatch(r\"(\\d{1,2}) de ([a-z]+)(?: de (\\d{4}))?\", t)\n    if m and m[2] in meses_norm:\n        return dt.date(int(m[3]) if m[3] else ref.year, meses_norm.index(m[2]) + 1, int(m[1]))\n    raise ValueError(f\"Não entendi a data '{txt}'. Use o formato DD/MM/AAAA.\")\n\n\ndef janela_por_datas(data_inicio, data_fim=None):\n    \"\"\"Janela [inicio 00:00, fim 23:59] em Fortaleza. Rejeita datas futuras.\"\"\"\n    hoje = agora().date()\n    ini = interpretar_data(data_inicio)\n    fim = interpretar_data(data_fim) or ini\n    if ini is None:\n        raise ValueError(\"Informe a data (ou o período) da clipagem.\")\n    if fim < ini:\n        ini, fim = fim, ini\n    if ini > hoje:\n        raise ValueError(\n            f\"DATA_FUTURA: a data pedida ({ini:%d/%m/%Y}) ainda não chegou. {data_hoje_texto()} \"\n            \"Não é possível fazer clipagem de notícias que ainda não foram publicadas.\")\n    aviso = \"\"\n    if fim > hoje:\n        aviso = f\"O período terminava em {fim:%d/%m/%Y}, mas foi limitado até hoje ({hoje:%d/%m/%Y}).\"\n        fim = hoje\n    if (fim - ini).days > 31:\n        raise ValueError(\"O período máximo por clipagem é de 31 dias. Divida o pedido em partes menores.\")\n    # Edição do dia D: o jornal de D é fechado na noite anterior e publicado na madrugada/manhã de D.\n    # Por isso a janela começa às 20h do dia anterior e vai até o fim de D (ou até agora, se D for hoje).\n    inicio = dt.datetime.combine(ini - dt.timedelta(days=1), dt.time(20, 0), TZ)\n    termino = min(dt.datetime.combine(fim, dt.time(23, 59, 59), TZ), agora())\n    return inicio, termino, aviso\n\n\ndef janela_diaria(modo: str, momento=None):\n    \"\"\"Janela da execução diária. 'ultimo_dia_util': de ontem (ou sexta, na segunda) no\n    mesmo horário até agora — nada publicado no fim de semana se perde. '24h': 24h fixas.\"\"\"\n    fim = momento or agora()\n    if \"24\" in str(modo):\n        return fim - dt.timedelta(hours=24), fim\n    dias = 3 if fim.weekday() == 0 else (2 if fim.weekday() == 6 else 1)\n    return fim - dt.timedelta(days=dias), fim\n\n\n# ---------------------------------------------------------------- busca\ndef limpar_termos(palavras) -> list:\n    if isinstance(palavras, (list, tuple)):\n        itens = palavras\n    else:\n        itens = re.split(r\"[\\n,;]\", str(palavras or \"\"))\n    vistos, saida = set(), []\n    for t in itens:\n        t = t.strip().strip('\"').strip()\n        if t and norm(t) not in vistos:\n            vistos.add(norm(t))\n            saida.append(t)\n    return saida\n\n\ndef _query(termos, veiculo, inicio, fim) -> str:\n    termos_q = \" OR \".join(f'\"{t}\"' if \" \" in t else t for t in termos)\n    site = veiculo[\"dominio\"] + (veiculo[\"caminho\"].rstrip(\"/\") if veiculo[\"caminho\"] else \"\")\n    # after/before do Google são aproximados: abrimos 1 dia de folga e filtramos depois\n    a = (inicio.date() - dt.timedelta(days=1)).isoformat()\n    b = (fim.date() + dt.timedelta(days=1)).isoformat()\n    return f\"({termos_q}) site:{site} after:{a} before:{b}\"\n\n\ndef _baixar_rss(q: str) -> bytes:\n    url = (\"https://news.google.com/rss/search?\" +\n           urllib.parse.urlencode({\"q\": q, \"hl\": \"pt-BR\", \"gl\": \"BR\", \"ceid\": \"BR:pt-419\"}))\n    req = urllib.request.Request(url, headers={\"User-Agent\": UA, \"Accept-Language\": \"pt-BR\"})\n    with urllib.request.urlopen(req, timeout=30) as r:\n        return r.read()\n\n\ndef _limpar_html(txt: str) -> str:\n    import html as _html\n    return re.sub(r\"\\s+\", \" \", _html.unescape(re.sub(r\"<[^>]+>\", \" \", txt or \"\"))).strip()\n\n\ndef parse_rss(xml_bytes: bytes, veiculo: dict, inicio, fim) -> list:\n    itens = []\n    raiz = ET.fromstring(xml_bytes)\n    for it in raiz.iter(\"item\"):\n        titulo = (it.findtext(\"title\") or \"\").strip()\n        fonte_el = it.find(\"source\")\n        fonte_url = (fonte_el.get(\"url\") if fonte_el is not None else \"\") or \"\"\n        fonte_nome = (fonte_el.text if fonte_el is not None else \"\") or \"\"\n        dom_fonte = re.sub(r\"^https?://\", \"\", fonte_url).split(\"/\")[0].removeprefix(\"www.\")\n        # trava de veículo: só aceita se a fonte for o domínio pedido\n        if dom_fonte and not (dom_fonte == veiculo[\"dominio\"] or dom_fonte.endswith(\".\" + veiculo[\"dominio\"])):\n            continue\n        try:\n            pub = parsedate_to_datetime(it.findtext(\"pubDate\")).astimezone(TZ)\n        except Exception:\n            continue\n        # trava de data: só entra o que foi publicado dentro da janela\n        if not (inicio <= pub <= fim):\n            continue\n        if fonte_nome and titulo.endswith(\" - \" + fonte_nome):\n            titulo = titulo[: -len(fonte_nome) - 3]\n        itens.append({\n            \"titulo\": titulo.strip(),\n            \"veiculo\": veiculo[\"nome\"],\n            \"dominio\": veiculo[\"dominio\"],\n            \"caminho\": veiculo[\"caminho\"],\n            \"publicado_em\": pub.isoformat(),\n            \"link\": (it.findtext(\"link\") or \"\").strip(),\n            \"trecho\": _limpar_html(it.findtext(\"description\"))[:300],\n        })\n    return itens\n\n\nasync def buscar_materias(termos, veiculos, inicio, fim, max_materias=40, log=print) -> list:\n    \"\"\"Uma consulta por veículo (e por lote de 8 termos), em paralelo, com deduplicação.\"\"\"\n    termos = limpar_termos(termos)\n    if not termos:\n        raise ValueError(\"Nenhuma palavra-chave informada.\")\n    lotes = [termos[i:i + 8] for i in range(0, len(termos), 8)]\n    sem = asyncio.Semaphore(4)\n\n    async def uma(veiculo, lote):\n        q = _query(lote, veiculo, inicio, fim)\n        async with sem:\n            try:\n                xml_bytes = await asyncio.to_thread(_baixar_rss, q)\n                return parse_rss(xml_bytes, veiculo, inicio, fim)\n            except Exception as e:  # um veículo fora do ar não derruba a clipagem\n                log(f\"[busca] falha em {veiculo['nome']}: {e}\")\n                return []\n\n    resultados = await asyncio.gather(*(uma(v, l) for v in veiculos for l in lotes))\n    vistos, materias = set(), []\n    for lista in resultados:\n        for m in lista:\n            chave = norm(m[\"titulo\"])[:90]\n            if chave in vistos:\n                continue\n            vistos.add(chave)\n            materias.append(m)\n    # reparte o limite entre os veículos (um jornal com muitas matérias não \"engole\" os outros)\n    por_veiculo = {}\n    for m in sorted(materias, key=lambda m: m[\"publicado_em\"], reverse=True):\n        por_veiculo.setdefault(m[\"veiculo\"], []).append(m)\n    filas = [por_veiculo.get(v[\"nome\"], []) for v in veiculos]\n    escolhidas, limite = [], int(max_materias or 40)\n    while len(escolhidas) < limite and any(filas):\n        for fila in filas:\n            if fila and len(escolhidas) < limite:\n                escolhidas.append(fila.pop(0))\n    ordem = {v[\"nome\"]: i for i, v in enumerate(veiculos)}\n    materias = sorted(escolhidas, key=lambda m: (ordem.get(m[\"veiculo\"], 99), m[\"publicado_em\"]))\n    for i, m in enumerate(materias, 1):\n        m[\"id\"] = f\"m{i}\"\n    return materias\n\n\n# ---------------------------------------------------------------- edições impressas (PDF)\ndef _http_get(url, timeout=40, limite_mb=80) -> bytes:\n    req = urllib.request.Request(url, headers={\"User-Agent\": UA, \"Accept-Language\": \"pt-BR\"})\n    with urllib.request.urlopen(req, timeout=timeout) as r:\n        dados = r.read(limite_mb * 1024 * 1024 + 1)\n    if len(dados) > limite_mb * 1024 * 1024:\n        raise RuntimeError(\"arquivo maior que o limite\")\n    return dados\n\n\ndef datas_no_nome(texto: str, ano_ref: int) -> set:\n    \"\"\"Datas presentes em nomes de arquivo/títulos: 12-11-2026, 12_11_2026, 2026-11-12, 12.11.26,\n    e edições de fim de semana como 28_29-03-2026 ou 17e18-01-2026.\"\"\"\n    t = urllib.parse.unquote(str(texto or \"\")).lower()\n    achadas = set()\n    for a, m, d in re.findall(r\"(20\\d{2})[-_.](\\d{1,2})[-_.](\\d{1,2})\", t):\n        achadas.add((int(a), int(m), int(d)))\n    for d1, d2, m, a in re.findall(r\"(?<!\\d)(\\d{1,2})(?:[-_ ]?e[-_ ]?|[-_])(\\d{1,2})[-_.](\\d{1,2})[-_.](\\d{2,4})(?!\\d)\", t):\n        a = int(a) + (2000 if len(a) == 2 else 0)\n        achadas.update({(a, int(m), int(d1)), (a, int(m), int(d2))})\n    for d, m, a in re.findall(r\"(?<!\\d)(\\d{1,2})[-_.](\\d{1,2})[-_.](\\d{2,4})(?!\\d)\", t):\n        a = int(a) + (2000 if len(a) == 2 else 0)\n        achadas.add((a, int(m), int(d)))\n    validas = set()\n    for a, m, d in achadas:\n        try:\n            validas.add(dt.date(a, m, d))\n        except ValueError:\n            pass\n    return validas\n\n\ndef _pdfs_wordpress(dominio, data, log=print) -> list:\n    \"\"\"Sites em WordPress (Opinião CE, O Otimista, O Estado...) publicam a edição como mídia PDF.\"\"\"\n    achados = []\n    depois = (data - dt.timedelta(days=4)).isoformat() + \"T00:00:00\"\n    for host in (dominio, \"www.\" + dominio, \"api.\" + dominio):\n        url = (f\"https://{host}/wp-json/wp/v2/media?mime_type=application/pdf&per_page=40\"\n               f\"&orderby=date&after={depois}&_fields=date,source_url,title\")\n        try:\n            itens = json.loads(_http_get(url, timeout=20))\n        except Exception:\n            continue\n        for it in itens if isinstance(itens, list) else []:\n            src = it.get(\"source_url\", \"\")\n            titulo = (it.get(\"title\") or {}).get(\"rendered\", \"\") if isinstance(it.get(\"title\"), dict) else \"\"\n            datas = datas_no_nome(src.rsplit(\"/\", 1)[-1] + \" \" + titulo, data.year)\n            try:\n                publicado = dt.date.fromisoformat(it.get(\"date\", \"\")[:10])\n            except ValueError:\n                publicado = None\n            if data in datas or (not datas and publicado in (data, data - dt.timedelta(days=1))):\n                achados.append(src)\n        if achados:\n            break\n    return list(dict.fromkeys(achados))\n\n\ndef _pdfs_na_pagina(url_pagina, data) -> list:\n    html = _http_get(url_pagina, timeout=25, limite_mb=10).decode(\"utf-8\", \"ignore\")\n    links = re.findall(r'href=[\"\\']([^\"\\']+\\.pdf(?:\\?[^\"\\']*)?)[\"\\']', html, re.I)\n    saida = []\n    for l in links:\n        l = urllib.parse.urljoin(url_pagina, l)\n        if data in datas_no_nome(l.rsplit(\"/\", 1)[-1], data.year):\n            saida.append(l)\n    return list(dict.fromkeys(saida))\n\n\ndef _veiculo_do_arquivo(nome_arquivo, veiculos):\n    alvo = norm(nome_arquivo).replace(\" \", \"\")\n    for v in veiculos:\n        chaves = {norm(v[\"nome\"]).replace(\" \", \"\"), v[\"dominio\"].split(\".\")[0]}\n        chaves |= {k.replace(\" \", \"\") for k, val in APELIDOS.items() if val == norm(v[\"nome\"]) and len(k) > 3}\n        if any(k and k in alvo for k in chaves):\n            return v\n    return None\n\n\ndef localizar_edicoes(veiculos, data, pasta_edicoes, pasta_trabalho, log=print) -> list:\n    \"\"\"Retorna [{'veiculo', 'arquivo', 'origem'}] com os PDFs da edição do dia `data`:\n    1) PDFs que você colocar em <pasta_edicoes> (ou <pasta_edicoes>/AAAA-MM-DD/) — use para jornais\n       de assinatura (Diário do Nordeste, O Povo): baixe a edição logado e solte o arquivo na pasta;\n    2) PDFs publicados abertamente no site do jornal (catálogo com 'pdf: auto' ou 'pdf: URL').\"\"\"\n    edicoes = []\n    pasta_edicoes = os.path.expanduser(pasta_edicoes or \"\")\n    if pasta_edicoes and os.path.isdir(pasta_edicoes):\n        candidatos = []\n        sub = os.path.join(pasta_edicoes, data.isoformat())\n        if os.path.isdir(sub):\n            candidatos += [os.path.join(sub, a) for a in os.listdir(sub) if a.lower().endswith(\".pdf\")]\n        for a in os.listdir(pasta_edicoes):\n            if a.lower().endswith(\".pdf\") and data in datas_no_nome(a, data.year):\n                candidatos.append(os.path.join(pasta_edicoes, a))\n        for arq in candidatos:\n            v = _veiculo_do_arquivo(os.path.basename(arq), veiculos)\n            if v is None and veiculos and len(veiculos) > 1:\n                log(f\"[edições] {os.path.basename(arq)}: não identifiquei o jornal pelo nome do arquivo; \"\n                    \"inclua o nome do jornal no arquivo (ex.: OPovo_12-11-2026.pdf)\")\n                continue\n            edicoes.append({\"veiculo\": v or veiculos[0], \"arquivo\": arq, \"origem\": \"pasta\"})\n    ja_tem = {e[\"veiculo\"][\"nome\"] for e in edicoes}\n    os.makedirs(pasta_trabalho, exist_ok=True)\n    for v in veiculos:\n        if not v.get(\"pdf\") or v[\"nome\"] in ja_tem:\n            continue\n        try:\n            urls = (_pdfs_wordpress(v[\"dominio\"], data, log) if v[\"pdf\"].lower() == \"auto\"\n                    else _pdfs_na_pagina(v[\"pdf\"], data))\n        except Exception as e:\n            log(f\"[edições] {v['nome']}: não consegui listar as edições ({e})\")\n            continue\n        for i, url in enumerate(urls[:2]):\n            destino = os.path.join(pasta_trabalho, f\"{norm(v['nome']).replace(' ', '_')}_{data.isoformat()}_{i + 1}.pdf\")\n            try:\n                if not os.path.exists(destino):\n                    with open(destino, \"wb\") as f:\n                        f.write(_http_get(url))\n                edicoes.append({\"veiculo\": v, \"arquivo\": destino, \"origem\": url})\n                log(f\"[edições] {v['nome']}: edição de {data:%d/%m} baixada\")\n            except Exception as e:\n                log(f\"[edições] {v['nome']}: falha ao baixar {url} ({e})\")\n        if not urls:\n            log(f\"[edições] {v['nome']}: nenhuma edição em PDF de {data:%d/%m} encontrada no site\")\n    return edicoes\n\n\ndef _casa_termo(termo, texto_norm, texto_colado):\n    t = norm(termo)\n    if not t:\n        return False\n    if re.search(r\"(?<![a-z0-9])\" + re.escape(t) + r\"(?![a-z0-9])\", texto_norm):\n        return True\n    colado = t.replace(\" \", \"\")\n    return len(colado) >= 8 and colado in texto_colado  # tolera ligaduras quebradas (\"reafi rma\")\n\n\ndef paginas_com_termos(edicoes, termos, data, log=print) -> list:\n    \"\"\"Lê cada PDF e devolve as páginas que citam os termos, como itens de clipagem.\"\"\"\n    from pypdf import PdfReader\n    itens = []\n    for ed in edicoes:\n        try:\n            leitor = PdfReader(ed[\"arquivo\"])\n        except Exception as e:\n            log(f\"[edições] não consegui abrir {os.path.basename(ed['arquivo'])}: {e}\")\n            continue\n        for n, pagina in enumerate(leitor.pages):\n            try:\n                bruto = pagina.extract_text() or \"\"\n            except Exception:\n                bruto = \"\"\n            texto = norm(bruto)\n            colado = texto.replace(\" \", \"\")\n            achados = [t for t in termos if _casa_termo(t, texto, colado)]\n            if not achados:\n                continue\n            pos = texto.find(norm(achados[0]))\n            trecho = re.sub(r\"\\s+\", \" \", bruto)\n            trecho_norm_pos = max(0, pos - 120) if pos >= 0 else 0\n            itens.append({\n                \"tipo\": \"impresso\",\n                \"titulo\": f\"Edição impressa de {data:%d/%m/%Y} · página {n + 1}\",\n                \"veiculo\": ed[\"veiculo\"][\"nome\"],\n                \"dominio\": ed[\"veiculo\"][\"dominio\"],\n                \"caminho\": \"\",\n                \"publicado_em\": dt.datetime.combine(data, dt.time(6, 0), TZ).isoformat(),\n                \"link\": ed[\"origem\"] if str(ed[\"origem\"]).startswith(\"http\") else \"\",\n                \"arquivo_pdf\": ed[\"arquivo\"],\n                \"pagina\": n,\n                \"termos\": achados,\n                \"trecho\": trecho[trecho_norm_pos:trecho_norm_pos + 320],\n            })\n    return itens\n\n\ndef buscar_edicoes(termos, veiculos, datas, pasta_edicoes, pasta_trabalho, log=print, max_paginas=20,\n                   relatorio=None) -> list:\n    termos = limpar_termos(termos)\n    itens = []\n\n    def registrar(msg):\n        log(msg)\n        if relatorio is not None:\n            relatorio.append(msg.replace(\"[edições] \", \"\"))\n\n    for d in datas:\n        eds = localizar_edicoes(veiculos, d, pasta_edicoes, pasta_trabalho, registrar)\n        for e in eds:\n            if e[\"origem\"] == \"pasta\":\n                registrar(f\"[edições] {e['veiculo']['nome']}: edição de {d:%d/%m} lida da pasta de edições\")\n        sem_fonte = [v[\"nome\"] for v in veiculos if not v.get(\"pdf\") and v[\"nome\"] not in {e[\"veiculo\"][\"nome\"] for e in eds}]\n        if sem_fonte:\n            registrar(f\"[edições] sem PDF de {d:%d/%m} para {', '.join(sem_fonte)} (assinatura ou sem edição em PDF \"\n                      \"aberta: coloque o PDF na pasta de edições para incluir)\")\n        itens += paginas_com_termos(eds, termos, d, registrar)\n    itens.sort(key=lambda m: -len(m[\"termos\"]))\n    itens = itens[:max_paginas]\n    for i, m in enumerate(itens, 1):\n        m[\"id\"] = f\"p{i}\"\n    return itens\n\n\n# ---------------------------------------------------------------- prints\nJS_LIMPAR = r\"\"\"() => {\n  const sels = ['[id*=\"cookie\" i]','[class*=\"cookie\" i]','[id*=\"consent\" i]','[class*=\"consent\" i]',\n    '[class*=\"lgpd\" i]','[id*=\"lgpd\" i]','[class*=\"paywall\" i]','[id*=\"paywall\" i]','[class*=\"newsletter\" i]',\n    '[class*=\"popup\" i]','[id*=\"popup\" i]','[class*=\"onesignal\" i]','[id*=\"onesignal\" i]',\n    '[class*=\"modal-backdrop\" i]','[id*=\"google_ads\" i]','[class*=\"ad-slot\" i]','[class*=\"publicidade\" i]'];\n  for (const s of sels) document.querySelectorAll(s).forEach(e => {\n    if (e !== document.body && e !== document.documentElement && !e.querySelector('article, h1')) e.remove();\n  });\n  const vh = window.innerHeight;\n  for (const e of Array.from(document.querySelectorAll('body *'))) {\n    const cs = getComputedStyle(e);\n    if (cs.position === 'fixed' || cs.position === 'sticky') {\n      const r = e.getBoundingClientRect();\n      if (r.height > vh * 0.25 || r.top > vh * 0.5) e.remove();\n    }\n  }\n  for (const el of [document.documentElement, document.body]) {\n    el.style.setProperty('overflow', 'auto', 'important');\n    el.classList.remove('modal-open', 'no-scroll', 'noscroll', 'overflow-hidden');\n  }\n}\"\"\"\n\n\nLARG, ALT = 1240, 1754  # proporção A4\n\n\nasync def _abrir_navegador(p):\n    try:\n        return await p.chromium.launch(channel=\"chrome\", headless=True)  # Chrome instalado no Mac\n    except Exception:\n        return await p.chromium.launch(headless=True)  # Chromium do Playwright\n\n\nasync def _aceitar_cookies(page):\n    for rotulo in (\"Aceitar\", \"Aceito\", \"Concordo\", \"Entendi\", \"Prosseguir\", \"Ok, entendi\", \"OK\"):\n        try:\n            await page.get_by_role(\"button\", name=re.compile(f\"^{rotulo}\", re.I)).first.click(timeout=700)\n            await page.wait_for_timeout(300)\n            return\n        except Exception:\n            pass\n\n\nasync def capturar_prints(materias, pasta, modo=\"a4\", paginas_max=3, log=print, somente_url=False):\n    \"\"\"Abre cada matéria, segue o redirecionamento do Google Notícias até o site do jornal,\n    limpa banners/cookies e salva o(s) print(s) em JPEG. Erros ficam registrados por matéria.\"\"\"\n    try:\n        from playwright.async_api import async_playwright\n    except ImportError:\n        for m in materias:\n            m[\"erro_print\"] = \"Playwright não instalado (veja o README).\"\n        return materias\n    os.makedirs(pasta, exist_ok=True)\n    async with async_playwright() as p:\n        browser = await _abrir_navegador(p)\n        ctx = await browser.new_context(viewport={\"width\": LARG, \"height\": ALT}, locale=\"pt-BR\",\n                                        timezone_id=\"America/Fortaleza\", user_agent=UA)\n        for m in materias:\n            if m.get(\"tipo\") == \"impresso\":\n                continue\n            page = await ctx.new_page()\n            try:\n                await page.goto(m[\"link\"], wait_until=\"domcontentloaded\", timeout=45000)\n                if \"news.google.\" in page.url:\n                    try:\n                        await page.wait_for_url(lambda u: \"news.google.\" not in u, timeout=25000)\n                    except Exception:\n                        pass\n                if \"news.google.\" in page.url:\n                    raise RuntimeError(\"não foi possível chegar ao site do jornal\")\n                m[\"url\"] = page.url\n                if m.get(\"caminho\") and m[\"caminho\"] not in urllib.parse.urlparse(page.url).path + \"/\":\n                    m[\"fora_do_caminho\"] = True  # ex.: G1 nacional quando o pedido é G1 Ceará\n                    continue\n                if somente_url:\n                    continue\n                try:\n                    await page.wait_for_load_state(\"networkidle\", timeout=12000)\n                except Exception:\n                    pass\n                await _aceitar_cookies(page)\n                await page.evaluate(\"window.scrollTo(0, 1600)\")\n                await page.wait_for_timeout(900)\n                await page.evaluate(\"window.scrollTo(0, 0)\")\n                await page.wait_for_timeout(500)\n                await page.evaluate(JS_LIMPAR)\n                await page.wait_for_timeout(300)\n                base = os.path.join(pasta, m[\"id\"])\n                if modo == \"inteira\":\n                    altura = await page.evaluate(\"document.documentElement.scrollHeight\")\n                    altura = int(min(altura, ALT * int(paginas_max or 3)))\n                    arq = base + \"_full.jpg\"\n                    await page.screenshot(path=arq, type=\"jpeg\", quality=80, full_page=True,\n                                          clip={\"x\": 0, \"y\": 0, \"width\": LARG, \"height\": altura})\n                    m[\"prints\"] = _fatiar(arq, ALT)\n                else:\n                    arq = base + \".jpg\"\n                    await page.screenshot(path=arq, type=\"jpeg\", quality=80)\n                    m[\"prints\"] = [arq]\n                log(f\"[print] ok: {m['veiculo']} - {m['titulo'][:60]}\")\n            except Exception as e:\n                m[\"erro_print\"] = str(e).splitlines()[0][:160]\n                log(f\"[print] falhou: {m.get('titulo', '')[:60]} -> {e}\")\n            finally:\n                await page.close()\n        await browser.close()\n    return [m for m in materias if not m.get(\"fora_do_caminho\")]\n\n\ndef _fatiar(arquivo, altura_pagina):\n    try:\n        from PIL import Image\n    except ImportError:\n        return [arquivo]\n    img = Image.open(arquivo)\n    partes = []\n    for i, y in enumerate(range(0, img.height, altura_pagina)):\n        if img.height - y < 200 and i > 0:  # sobra muito pequena: descarta\n            break\n        arq = arquivo.replace(\"_full.jpg\", f\"_p{i + 1}.jpg\")\n        img.crop((0, y, img.width, min(y + altura_pagina, img.height))).save(arq, quality=80)\n        partes.append(arq)\n    return partes\n\n\n# ---------------------------------------------------------------- PDF\ndef _cor(hexa):\n    from reportlab.lib.colors import HexColor\n    return HexColor(hexa)\n\n\ndef _escrever(c, texto, x, y, largura, fonte=\"Helvetica\", tam=10, entrelinha=None, cor=\"#1F2933\", max_linhas=None):\n    from reportlab.lib.utils import simpleSplit\n    entrelinha = entrelinha or tam * 1.35\n    c.setFont(fonte, tam)\n    c.setFillColor(_cor(cor))\n    linhas = simpleSplit(str(texto or \"\"), fonte, tam, largura)\n    if max_linhas and len(linhas) > max_linhas:\n        linhas = linhas[:max_linhas]\n        linhas[-1] = linhas[-1].rstrip()[:-1] + \"…\"\n    for ln in linhas:\n        c.drawString(x, y, ln)\n        y -= entrelinha\n    return y\n\n\ndef _fmt_pub(m):\n    if m.get(\"tipo\") == \"impresso\":\n        return f\"edição impressa · p. {m.get('pagina', 0) + 1}\"\n    try:\n        d = dt.datetime.fromisoformat(m[\"publicado_em\"])\n        return f\"{d:%d/%m/%Y} às {d:%H:%M}\"\n    except Exception:\n        return \"\"\n\n\ndef _paginas_conteudo(c, materias, titulo_indice, sintese, cor_destaque):\n    from reportlab.lib.pagesizes import A4\n    W, H = A4\n    M = 42\n    # --- índice / síntese\n    c.setFillColor(_cor(\"#FFFFFF\"))\n    c.rect(0, 0, W, H, fill=1, stroke=0)\n    c.setFillColor(_cor(cor_destaque))\n    c.rect(M, H - 64, 36, 4, fill=1, stroke=0)\n    y = _escrever(c, titulo_indice, M, H - 90, W - 2 * M, \"Helvetica-Bold\", 20, cor=\"#111827\")\n    if sintese:\n        y = _escrever(c, \"SÍNTESE DO DIA\", M, y - 10, W - 2 * M, \"Helvetica-Bold\", 8.5, cor=cor_destaque)\n        y = _escrever(c, sintese, M, y - 2, W - 2 * M, \"Helvetica\", 10, 14.5, cor=\"#374151\", max_linhas=16)\n        y -= 8\n    y -= 6\n    for n, m in enumerate(materias, 1):\n        bloco = 58 if m.get(\"resumo\") else 40\n        if y < M + bloco:\n            c.showPage()\n            y = H - M\n        c.setFillColor(_cor(cor_destaque))\n        c.setFont(\"Helvetica-Bold\", 9)\n        c.drawString(M, y, f\"{n:02d}\")\n        _escrever(c, f\"{m['veiculo'].upper()}  •  {_fmt_pub(m)}\", M + 24, y, W - 2 * M - 24, \"Helvetica-Bold\", 7.5, cor=\"#6B7280\")\n        y2 = _escrever(c, m[\"titulo\"], M + 24, y - 12, W - 2 * M - 24, \"Helvetica-Bold\", 10.5, 13.5, cor=\"#111827\", max_linhas=2)\n        url = m.get(\"url\") or m.get(\"link\")\n        if url:\n            c.linkURL(url, (M + 24, y2 + 2, W - M, y - 2), relative=0)\n        if m.get(\"resumo\"):\n            y2 = _escrever(c, m[\"resumo\"], M + 24, y2 - 1, W - 2 * M - 24, \"Helvetica\", 8.8, 12, cor=\"#4B5563\", max_linhas=3)\n        y = y2 - 10\n    c.showPage()\n\n    # --- uma folha por print\n    total = len(materias)\n    for n, m in enumerate(materias, 1):\n        imagens = m.get(\"prints\") or [None]\n        for k, img in enumerate(imagens):\n            c.setFillColor(_cor(\"#FFFFFF\"))\n            c.rect(0, 0, W, H, fill=1, stroke=0)\n            c.setFillColor(_cor(\"#111827\"))\n            c.rect(0, H - 52, W, 52, fill=1, stroke=0)\n            c.setFillColor(_cor(cor_destaque))\n            c.rect(0, H - 52, 6, 52, fill=1, stroke=0)\n            sufixo = f\"  ({k + 1}/{len(imagens)})\" if len(imagens) > 1 else \"\"\n            _escrever(c, f\"{n:02d}/{total:02d}  •  {m['veiculo'].upper()}  •  {_fmt_pub(m)}{sufixo}\",\n                      22, H - 20, W - 44, \"Helvetica-Bold\", 7.5, cor=\"#D1D5DB\")\n            url = m.get(\"url\") or m.get(\"link\") or \"\"\n            impresso = m.get(\"tipo\") == \"impresso\"\n            rotulo = \"VER PDF DA EDIÇÃO >\" if impresso else \"ABRIR MATÉRIA NO SITE >\"\n            _escrever(c, m[\"titulo\"], 22, H - 36, W - 44 - (150 if url else 0), \"Helvetica-Bold\", 10, cor=\"#FFFFFF\", max_linhas=1)\n            if url:  # botão de link visível em toda folha: se o print vier cortado, o leitor abre a matéria\n                c.setFillColor(_cor(cor_destaque))\n                c.roundRect(W - 168, H - 44, 150, 20, 4, fill=1, stroke=0)\n                c.setFillColor(_cor(\"#FFFFFF\"))\n                c.setFont(\"Helvetica-Bold\", 7.5)\n                c.drawCentredString(W - 93, H - 37, rotulo)\n                c.linkURL(url, (W - 168, H - 44, W - 18, H - 24), relative=0)\n            area_top, area_bot = H - 60, 34\n            if impresso:\n                m[\"_pagina_destino\"] = c.getPageNumber() - 1  # a página do jornal entra aqui depois (vetorial)\n                m[\"_area\"] = (12, area_bot, W - 24, area_top - area_bot)\n            elif img and os.path.exists(img):\n                from reportlab.lib.utils import ImageReader\n                ir = ImageReader(img)\n                iw, ih = ir.getSize()\n                escala = min((W - 24) / iw, (area_top - area_bot) / ih)\n                w, h = iw * escala, ih * escala\n                x = (W - w) / 2\n                c.drawImage(ir, x, area_top - h, w, h)\n                c.setStrokeColor(_cor(\"#E5E7EB\"))\n                c.rect(x, area_top - h, w, h, fill=0, stroke=1)\n            else:\n                y = _escrever(c, m[\"titulo\"], 42, H - 110, W - 84, \"Times-Bold\", 20, 25, cor=\"#111827\")\n                if m.get(\"resumo\") or m.get(\"trecho\"):\n                    y = _escrever(c, m.get(\"resumo\") or m.get(\"trecho\"), 42, y - 8, W - 84, \"Helvetica\", 11, 16, cor=\"#374151\")\n                _escrever(c, \"Print indisponível para esta matéria\" + (f\" ({m['erro_print']})\" if m.get(\"erro_print\") else \"\") +\n                          \". Acesse pelo link abaixo.\", 42, y - 14, W - 84, \"Helvetica-Oblique\", 9, cor=\"#9CA3AF\")\n            c.setFont(\"Helvetica\", 7)\n            c.setFillColor(_cor(\"#6B7280\"))\n            if impresso and not url:\n                url_txt = f\"edição impressa (arquivo {os.path.basename(m.get('arquivo_pdf', ''))})\"\n            else:\n                url_txt = url\n            fonte_txt = \"Fonte: \" + (url_txt if len(url_txt) < 120 else url_txt[:117] + \"...\")\n            c.drawString(22, 16, fonte_txt)\n            if url:\n                c.linkURL(url, (22, 12, W - 60, 24), relative=0)\n            c.drawRightString(W - 22, 16, f\"{c.getPageNumber()}\")\n            c.showPage()\n\n\ndef gerar_pdf(caminho_pdf, materias, capa, titulo_indice=\"Matérias desta edição\", sintese=\"\",\n              cor_destaque=\"#0E7C66\"):\n    \"\"\"capa = {'tipo': 'arquivo', 'pdf': ..., 'data': {...}} ou {'tipo': 'propria', ...}\"\"\"\n    from reportlab.lib.pagesizes import A4\n    from reportlab.pdfgen import canvas\n    os.makedirs(os.path.dirname(caminho_pdf) or \".\", exist_ok=True)\n    tmp_conteudo = caminho_pdf + \".conteudo.tmp.pdf\"\n    c = canvas.Canvas(tmp_conteudo, pagesize=A4)\n    c.setTitle(titulo_indice)\n    if capa.get(\"tipo\") == \"propria\":\n        _capa_propria(c, capa)\n    _paginas_conteudo(c, materias, titulo_indice, sintese, cor_destaque)\n    c.save()\n    _inserir_paginas_impressas(tmp_conteudo, materias)\n    if capa.get(\"tipo\") == \"arquivo\" and capa.get(\"pdf\") and os.path.exists(capa[\"pdf\"]):\n        _juntar_com_capa(capa, tmp_conteudo, caminho_pdf)\n        os.remove(tmp_conteudo)\n    else:\n        os.replace(tmp_conteudo, caminho_pdf)\n    return caminho_pdf\n\n\ndef _inserir_paginas_impressas(conteudo_pdf, materias):\n    \"\"\"Coloca a página original do jornal (vetorial, sem perder qualidade) na folha reservada.\"\"\"\n    impressos = [m for m in materias if m.get(\"tipo\") == \"impresso\" and \"_pagina_destino\" in m]\n    if not impressos:\n        return\n    from pypdf import PdfReader, PdfWriter, Transformation\n    destino = PdfReader(conteudo_pdf)\n    w = PdfWriter()\n    w.append(destino)\n    leitores = {}\n    for m in impressos:\n        try:\n            if m[\"arquivo_pdf\"] not in leitores:\n                leitores[m[\"arquivo_pdf\"]] = PdfReader(m[\"arquivo_pdf\"])\n            src = leitores[m[\"arquivo_pdf\"]].pages[m[\"pagina\"]]\n            caixa = src.cropbox\n            sw, sh = float(caixa.width), float(caixa.height)\n            x0, y0, aw, ah = m[\"_area\"]\n            esc = min(aw / sw, ah / sh)\n            dx = x0 + (aw - sw * esc) / 2 - float(caixa.left) * esc\n            dy = y0 + (ah - sh * esc) / 2 - float(caixa.bottom) * esc\n            w.pages[m[\"_pagina_destino\"]].merge_transformed_page(src, Transformation().scale(esc).translate(dx, dy))\n        except Exception as e:\n            m[\"erro_print\"] = f\"página do PDF indisponível ({e})\"\n    tmp = conteudo_pdf + \".imp\"\n    with open(tmp, \"wb\") as f:\n        w.write(f)\n    os.replace(tmp, conteudo_pdf)\n\n\ndef _juntar_com_capa(capa, conteudo_pdf, saida):\n    \"\"\"Carimba a data por extenso na capa oficial (PDF) e junta com o conteúdo.\"\"\"\n    import io\n    from pypdf import PdfReader, PdfWriter\n    from reportlab.pdfgen import canvas\n    leitor = PdfReader(capa[\"pdf\"])\n    pagina = leitor.pages[0]\n    W, H = float(pagina.mediabox.width), float(pagina.mediabox.height)\n    d = capa.get(\"data\", {})\n    buf = io.BytesIO()\n    c = canvas.Canvas(buf, pagesize=(W, H))\n    if d.get(\"apagar\"):\n        x, y, w, h = d[\"apagar\"]\n        c.setFillColor(_cor(d.get(\"cor_fundo\", \"#FFFFFF\")))\n        c.rect(x, y, w, h, fill=1, stroke=0)\n    c.setFillColor(_cor(d.get(\"cor\", \"#4A5568\")))\n    c.setFont(d.get(\"fonte\", \"Times-Roman\"), float(d.get(\"tamanho\", 18)))\n    texto = d.get(\"texto\") or data_extenso(agora())\n    xc = float(d.get(\"x\", W / 2))\n    c.drawCentredString(xc, float(d.get(\"y\", 385)), texto)\n    c.save()\n    buf.seek(0)\n    pagina.merge_page(PdfReader(buf).pages[0])\n    w = PdfWriter()\n    w.add_page(pagina)\n    for p in PdfReader(conteudo_pdf).pages:\n        w.add_page(p)\n    with open(saida, \"wb\") as f:\n        w.write(f)\n\n\ndef _capa_propria(c, capa):\n    \"\"\"Capa editorial do agente: tema, período, veículos e data.\"\"\"\n    from reportlab.lib.pagesizes import A4\n    W, H = A4\n    tinta, papel, destaque = \"#13202E\", \"#F6F2EA\", capa.get(\"cor_destaque\", \"#E8A33D\")\n    c.setFillColor(_cor(papel))\n    c.rect(0, 0, W, H, fill=1, stroke=0)\n    c.setFillColor(_cor(tinta))\n    c.rect(0, H * 0.42, W, H * 0.58, fill=1, stroke=0)\n    c.setFillColor(_cor(destaque))\n    c.rect(48, H - 92, 44, 5, fill=1, stroke=0)\n    _escrever(c, \"CLIPAGEM DE IMPRENSA\", 48, H - 118, W - 96, \"Helvetica-Bold\", 11, cor=destaque)\n    y = _escrever(c, capa.get(\"tema\", \"Clipagem\"), 48, H - 175, W - 96, \"Times-Bold\", 40, 44, cor=\"#FFFFFF\", max_linhas=4)\n    if capa.get(\"palavras\"):\n        _escrever(c, capa[\"palavras\"], 48, y - 10, W - 96, \"Helvetica\", 10, 14, cor=\"#AAB6C4\", max_linhas=3)\n    # faixa inferior da área escura com o período\n    c.setFillColor(_cor(destaque))\n    c.rect(48, H * 0.42 + 64, 4, 52, fill=1, stroke=0)\n    _escrever(c, \"PERÍODO\", 62, H * 0.42 + 104, 300, \"Helvetica-Bold\", 8, cor=\"#AAB6C4\")\n    _escrever(c, capa.get(\"periodo\", \"\"), 62, H * 0.42 + 80, W - 110, \"Times-Roman\", 22, cor=\"#FFFFFF\")\n    # bloco claro\n    y = H * 0.42 - 56\n    for rotulo, valor in ((\"VEÍCULOS\", capa.get(\"veiculos\", \"\")),\n                          (\"MATÉRIAS\", str(capa.get(\"total\", \"\")))):\n        _escrever(c, rotulo, 48, y, 200, \"Helvetica-Bold\", 8, cor=\"#7A8796\")\n        y = _escrever(c, valor, 48, y - 18, W - 96, \"Helvetica\", 13, 18, cor=tinta, max_linhas=4) - 22\n    c.setStrokeColor(_cor(\"#D9D2C5\"))\n    c.line(48, 74, W - 48, 74)\n    _escrever(c, f\"Gerado em {data_extenso(agora())}\", 48, 54, 300, \"Helvetica\", 9, cor=\"#7A8796\")\n    c.setFont(\"Helvetica-Bold\", 9)\n    c.setFillColor(_cor(tinta))\n    c.drawRightString(W - 48, 54, capa.get(\"assinatura\", \"Agente de Clipagem\"))\n    c.showPage()\n\n\ndef abrir_arquivo(caminho):\n    try:\n        if sys.platform == \"darwin\":\n            subprocess.Popen([\"open\", caminho])\n        elif os.name == \"nt\":\n            os.startfile(caminho)  # type: ignore[attr-defined]\n        else:\n            subprocess.Popen([\"xdg-open\", caminho])\n    except Exception:\n        pass\n\n\ndef extrair_json(texto: str):\n    \"\"\"Extrai o primeiro objeto JSON de uma resposta de LLM (tolera ```json ... ```).\"\"\"\n    if not texto:\n        return None\n    texto = re.sub(r\"```(?:json)?\", \"\", str(texto))\n    ini, fim = texto.find(\"{\"), texto.rfind(\"}\")\n    if ini < 0 or fim <= ini:\n        return None\n    try:\n        return json.loads(texto[ini:fim + 1])\n    except Exception:\n        return None\n\n\ndef links_markdown(materias) -> str:\n    linhas, atual = [], None\n    for m in materias:\n        if m[\"veiculo\"] != atual:\n            atual = m[\"veiculo\"]\n            linhas.append(f\"\\n**{atual}**\")\n        url = m.get(\"url\") or m.get(\"link\")\n        if m.get(\"tipo\") == \"impresso\":\n            extra = f\" (termos: {', '.join(m.get('termos', []))})\"\n            linhas.append(f\"- [{m['titulo']}]({url}){extra}\" if url else f\"- {m['titulo']}{extra} — no PDF da clipagem\")\n        else:\n            linhas.append(f\"- [{m['titulo']}]({url}) — {_fmt_pub(m)}\")\n    return \"\\n\".join(linhas).strip()\n# ======================= fim do motor =======================\n\n\n# ======================= componente =======================\nfrom langchain_core.tools import StructuredTool\nfrom lfx.custom import Component\nfrom lfx.io import BoolInput, DropdownInput, IntInput, MessageTextInput, MultilineInput, Output\nfrom pydantic import BaseModel, Field\n\n\nclass _ArgsBuscar(BaseModel):\n    tema: str = Field(description=\"Tema da clipagem, ex.: 'eventos culturais em Fortaleza'.\")\n    palavras_chave: list[str] = Field(description=\"3 a 12 termos de busca em português ligados ao tema \"\n                                                  \"(sinônimos, nomes próprios, expressões usadas pela imprensa).\")\n    jornais: list[str] = Field(description=\"Veículos pedidos pelo usuário, por nome ('O Povo', 'Opinião') ou \"\n                                           \"domínio ('opovo.com.br'). Use ['todos'] para todo o catálogo.\")\n    data_inicio: str = Field(description=\"Data inicial no formato AAAA-MM-DD.\")\n    data_fim: str | None = Field(default=None, description=\"Data final AAAA-MM-DD. Omitir quando for um único dia.\")\n\n\nclass _ArgsGerar(BaseModel):\n    busca_id: str = Field(description=\"Código retornado por buscar_materias. Use 'ultima' para a busca mais recente.\")\n    ids: list[str] | None = Field(default=None, description=\"IDs das matérias a incluir (ex.: ['m1','m4','p2']). \"\n                                                            \"Omitir para incluir todas.\")\n\n\nclass FerramentasClipagem(Component):\n    display_name = \"Ferramentas de Clipagem\"\n    description = (\"Ferramentas para o agente: data de hoje (Fortaleza), catálogo de jornais, \"\n                   \"buscar matérias por tema/veículo/data (sites e edições em PDF) e gerar a clipagem: \"\n                   \"PDF com o print de cada matéria + link para a matéria completa.\")\n    icon = \"Newspaper\"\n    name = \"FerramentasClipagem\"\n\n    inputs = [\n        MessageTextInput(name=\"pasta_saida\", display_name=\"Pasta de saída\", value=\"~/Desktop/Clipagens\"),\n        MultilineInput(name=\"catalogo\", display_name=\"Catálogo de veículos (Nome | domínio)\", value=CATALOGO_PADRAO,\n                       info=\"Acrescente uma linha por veículo. Um caminho após o domínio restringe a seção (ex.: g1.globo.com/ce).\"),\n        IntInput(name=\"max_materias\", display_name=\"Máximo de matérias por busca\", value=30),\n        DropdownInput(name=\"modo_print\", display_name=\"Formato dos prints\",\n                      options=[\"Primeira tela (1 página A4 por matéria)\", \"Página inteira (até 3 páginas por matéria)\"],\n                      value=\"Primeira tela (1 página A4 por matéria)\"),\n        BoolInput(name=\"buscar_edicoes\", display_name=\"Buscar também nas edições em PDF (jornal impresso)\", value=True),\n        MessageTextInput(name=\"pasta_edicoes\", display_name=\"Pasta das edições em PDF\", value=\"~/Desktop/Clipagens/Edicoes\",\n                         info=\"Solte aqui PDFs de jornais de assinatura com o nome do jornal e a data no arquivo \"\n                              \"(ex.: OPovo_12-11-2026.pdf). PDFs abertos no site do jornal são baixados sozinhos.\"),\n        BoolInput(name=\"abrir_pdf\", display_name=\"Abrir o PDF ao terminar\", value=True),\n        MessageTextInput(name=\"cor_destaque\", display_name=\"Cor de destaque da capa\", value=\"#E8A33D\", advanced=True),\n    ]\n    outputs = [Output(display_name=\"Ferramentas\", name=\"ferramentas\", method=\"montar_ferramentas\", types=[\"Tool\"])]\n\n    # ---------------------------------------------------------- utilidades\n    def _pasta(self):\n        return os.path.expanduser(self.pasta_saida or \"~/Desktop/Clipagens\")\n\n    def _cache(self, busca_id):\n        pasta = os.path.join(self._pasta(), \".buscas\")\n        os.makedirs(pasta, exist_ok=True)\n        if busca_id in (None, \"\", \"ultima\", \"última\"):\n            arquivos = sorted((os.path.join(pasta, a) for a in os.listdir(pasta) if a.endswith(\".json\")),\n                              key=os.path.getmtime)\n            return arquivos[-1] if arquivos else None\n        return os.path.join(pasta, f\"{re.sub(r'[^A-Za-z0-9-]', '', busca_id)}.json\")\n\n    # ---------------------------------------------------------- ferramentas\n    async def _data_de_hoje(self) -> str:\n        return data_hoje_texto()\n\n    async def _listar_jornais(self) -> str:\n        cat = ler_catalogo(CATALOGO_PADRAO)\n        cat.update(ler_catalogo(self.catalogo))\n        return \"Veículos disponíveis:\\n\" + \"\\n\".join(f\"- {v['nome']} ({v['dominio']}{v['caminho'].rstrip('/')})\"\n                                                    for v in cat.values())\n\n    async def _buscar(self, tema, palavras_chave, jornais, data_inicio, data_fim=None) -> str:\n        try:\n            inicio, fim, aviso = janela_por_datas(data_inicio, data_fim)\n        except ValueError as e:\n            return f\"ERRO: {e}\"\n        veiculos, nao_reconhecidos = resolver_jornais(jornais, self.catalogo)\n        if not veiculos:\n            return (\"ERRO: nenhum veículo reconhecido em \" + \", \".join(nao_reconhecidos or [\"(vazio)\"]) +\n                    \". Peça ao usuário o nome ou o site do jornal. \" + await self._listar_jornais())\n        termos = limpar_termos(palavras_chave) or [tema]\n        materias = await buscar_materias(termos, veiculos, inicio, fim, self.max_materias, log=self.log)\n        busca_id = uuid.uuid4().hex[:6]\n        impressos, relatorio = [], []\n        d_ini = interpretar_data(data_inicio)\n        d_fim = min(interpretar_data(data_fim) or d_ini, agora().date())\n        datas_ed = [d_ini + dt.timedelta(days=i) for i in range(min((d_fim - d_ini).days + 1, 7))]\n        if self.buscar_edicoes:\n            pasta_ed = os.path.expanduser(self.pasta_edicoes or os.path.join(self._pasta(), \"Edicoes\"))\n            os.makedirs(pasta_ed, exist_ok=True)\n            relatorio = []\n            impressos = await asyncio.to_thread(buscar_edicoes, termos, veiculos, datas_ed, pasta_ed,\n                                                os.path.join(self._pasta(), \".buscas\", busca_id, \"edicoes\"), self.log,\n                                                20, relatorio)\n        dados = {\"busca_id\": busca_id, \"tema\": tema, \"palavras_chave\": termos, \"veiculos\": veiculos,\n                 \"inicio\": inicio.isoformat(), \"fim\": fim.isoformat(), \"datas\": [d.isoformat() for d in datas_ed],\n                 \"materias\": materias + impressos}\n        with open(self._cache(busca_id), \"w\", encoding=\"utf-8\") as f:\n            json.dump(dados, f, ensure_ascii=False, indent=2)\n        periodo = (f\"edição de {d_ini:%d/%m/%Y}\" if d_ini == d_fim else f\"edições de {d_ini:%d/%m/%Y} a {d_fim:%d/%m/%Y}\")\n        linhas = [f\"busca_id: {busca_id}\",\n                  f\"Período: {periodo} (matérias publicadas de {inicio:%d/%m %H:%M} até {fim:%d/%m %H:%M}; \"\n                  \"o jornal do dia é fechado na noite anterior e publicado na madrugada/manhã)\",\n                  f\"Veículos: {', '.join(v['nome'] for v in veiculos)}\",\n                  f\"Termos usados: {', '.join(termos)}\"]\n        if aviso:\n            linhas.append(f\"AVISO: {aviso}\")\n        if nao_reconhecidos:\n            linhas.append(f\"AVISO: veículos não reconhecidos e ignorados: {', '.join(nao_reconhecidos)}\")\n        linhas.append(f\"{len(materias)} matéria(s) nos sites:\")\n        for m in materias:\n            linhas.append(f\"[{m['id']}] {m['veiculo']} | {_fmt_pub(m)} | {m['titulo']} | trecho: {m['trecho'][:160]}\")\n        if self.buscar_edicoes:\n            linhas.append(f\"{len(impressos)} página(s) de edições impressas (PDF) citando os termos:\")\n            for m in impressos:\n                linhas.append(f\"[{m['id']}] {m['veiculo']} | {m['titulo']} | termos: {', '.join(m['termos'])} | \"\n                              f\"trecho: {m['trecho'][:200]}\")\n            if relatorio:\n                linhas.append(\"Situação das edições em PDF: \" + \" | \".join(dict.fromkeys(relatorio)))\n        if not materias and not impressos:\n            linhas.append(\"Nada encontrado. Sugira ao usuário ampliar o período, trocar termos ou veículos.\")\n        return \"\\n\".join(linhas)\n\n    async def _gerar(self, busca_id, ids=None) -> str:\n        arq = self._cache(busca_id)\n        if not arq or not os.path.exists(arq):\n            return \"ERRO: busca não encontrada. Rode buscar_materias novamente.\"\n        with open(arq, encoding=\"utf-8\") as f:\n            dados = json.load(f)\n        materias = dados[\"materias\"]\n        if ids:\n            pedidos = {str(i).strip() for i in ids}\n            materias = [m for m in materias if m[\"id\"] in pedidos]\n        if not materias:\n            return \"ERRO: nenhuma matéria selecionada.\"\n        inicio = dt.datetime.fromisoformat(dados[\"inicio\"])\n        fim = dt.datetime.fromisoformat(dados[\"fim\"])\n        trabalho = os.path.join(self._pasta(), \".buscas\", dados[\"busca_id\"])\n        modo = \"inteira\" if \"inteira\" in self.modo_print.lower() else \"a4\"\n        materias = await capturar_prints(materias, trabalho, modo, log=self.log)\n        datas = [dt.date.fromisoformat(d) for d in dados.get(\"datas\", [])] or [fim.date()]\n        periodo = (f\"Edição de {data_extenso(datas[0])}\" if len(datas) == 1\n                   else f\"Edições de {datas[0]:%d/%m/%Y} a {datas[-1]:%d/%m/%Y}\")\n        capa = {\"tipo\": \"propria\", \"tema\": dados[\"tema\"][:1].upper() + dados[\"tema\"][1:],\n                \"palavras\": \" • \".join(dados[\"palavras_chave\"][:12]), \"periodo\": periodo,\n                \"veiculos\": \", \".join(sorted({m[\"veiculo\"] for m in materias})),\n                \"total\": len(materias), \"cor_destaque\": self.cor_destaque or \"#E8A33D\"}\n        slug = re.sub(r\"[^a-z0-9]+\", \"-\", norm(dados[\"tema\"]))[:40].strip(\"-\") or \"clipagem\"\n        pdf = os.path.join(self._pasta(), f\"Clipagem_{slug}_{datas[0]:%Y-%m-%d}_{agora():%H%M}.pdf\")\n        gerar_pdf(pdf, materias, capa, \"Matérias desta clipagem\")\n        if self.abrir_pdf:\n            abrir_arquivo(pdf)\n        sem_print = [m for m in materias if m.get(\"tipo\") != \"impresso\" and not m.get(\"prints\")]\n        return (f\"PDF gerado: {pdf}\\n{len(materias)} item(ns) no PDF, cada um com o print e o link para a matéria\"\n                + (f\"; {len(sem_print)} sem print (entraram como ficha com o link)\" if sem_print else \"\")\n                + \".\\nLinks (mostre ao usuário exatamente assim):\\n\" + links_markdown(materias))\n\n    def montar_ferramentas(self):\n        return [\n            StructuredTool.from_function(\n                coroutine=self._data_de_hoje, name=\"data_de_hoje\",\n                description=\"Retorna a data e a hora atuais em Fortaleza. Use antes de interpretar datas \"\n                            \"relativas (hoje, ontem, sexta passada) e para checar se uma data é futura.\"),\n            StructuredTool.from_function(\n                coroutine=self._listar_jornais, name=\"listar_jornais\",\n                description=\"Lista os jornais/portais do catálogo com seus domínios.\"),\n            StructuredTool.from_function(\n                coroutine=self._buscar, name=\"buscar_materias\", args_schema=_ArgsBuscar,\n                description=\"Busca matérias da edição do dia (ou período) nos sites dos veículos e nas edições \"\n                            \"impressas em PDF. Rejeita datas futuras. Retorna um busca_id e a lista de candidatas \"\n                            \"(m* = sites, p* = páginas de edição impressa).\"),\n            StructuredTool.from_function(\n                coroutine=self._gerar, name=\"gerar_clipagem\", args_schema=_ArgsGerar,\n                description=\"Gera a clipagem de uma busca: PDF com capa, índice, o print de cada matéria \"\n                            \"(ou a página da edição impressa) e o link de cada uma; devolve também a lista de links. \"\n                            \"Demora ~10 s por matéria de site.\"),\n        ]\n",
+                "fileTypes": [],
+                "file_path": "",
+                "password": false,
+                "name": "code",
+                "advanced": true,
+                "api_editable": false,
+                "dynamic": true,
+                "info": "",
+                "load_from_db": false,
+                "title_case": false
+              },
+              "cor_destaque": {
+                "tool_mode": false,
+                "trace_as_input": true,
+                "trace_as_metadata": true,
+                "load_from_db": false,
+                "list": false,
+                "list_add_label": "Add More",
+                "override_skip": false,
+                "required": false,
+                "placeholder": "",
+                "show": true,
+                "name": "cor_destaque",
+                "value": "#E8A33D",
+                "display_name": "Cor de destaque da capa",
+                "advanced": true,
+                "api_editable": false,
+                "input_types": [
+                  "Message"
+                ],
+                "dynamic": false,
+                "info": "",
+                "title_case": false,
+                "track_in_telemetry": false,
+                "type": "str",
+                "_input_type": "MessageTextInput"
+              },
+              "max_materias": {
+                "tool_mode": false,
+                "trace_as_metadata": true,
+                "list": false,
+                "list_add_label": "Add More",
+                "override_skip": false,
+                "required": false,
+                "placeholder": "",
+                "show": true,
+                "name": "max_materias",
+                "value": 30,
+                "display_name": "Máximo de matérias por busca",
+                "advanced": false,
+                "api_editable": false,
+                "dynamic": false,
+                "info": "",
+                "title_case": false,
+                "track_in_telemetry": true,
+                "type": "int",
+                "_input_type": "IntInput"
+              },
+              "modo_print": {
+                "tool_mode": false,
+                "trace_as_metadata": true,
+                "options": [
+                  "Primeira tela (1 página A4 por matéria)",
+                  "Página inteira (até 3 páginas por matéria)"
+                ],
+                "options_metadata": [],
+                "combobox": false,
+                "dialog_inputs": {},
+                "toggle": false,
+                "override_skip": false,
+                "required": false,
+                "placeholder": "",
+                "show": true,
+                "name": "modo_print",
+                "value": "Primeira tela (1 página A4 por matéria)",
+                "display_name": "Formato dos prints",
+                "advanced": false,
+                "api_editable": false,
+                "dynamic": false,
+                "info": "",
+                "title_case": false,
+                "track_in_telemetry": true,
+                "external_options": {},
+                "type": "str",
+                "_input_type": "DropdownInput"
+              },
+              "pasta_edicoes": {
+                "tool_mode": false,
+                "trace_as_input": true,
+                "trace_as_metadata": true,
+                "load_from_db": false,
+                "list": false,
+                "list_add_label": "Add More",
+                "override_skip": false,
+                "required": false,
+                "placeholder": "",
+                "show": true,
+                "name": "pasta_edicoes",
+                "value": "~/Desktop/Clipagens/Edicoes",
+                "display_name": "Pasta das edições em PDF",
+                "advanced": false,
+                "api_editable": false,
+                "input_types": [
+                  "Message"
+                ],
+                "dynamic": false,
+                "info": "Solte aqui PDFs de jornais de assinatura com o nome do jornal e a data no arquivo (ex.: OPovo_12-11-2026.pdf). PDFs abertos no site do jornal são baixados sozinhos.",
+                "title_case": false,
+                "track_in_telemetry": false,
+                "type": "str",
+                "_input_type": "MessageTextInput"
+              },
+              "pasta_saida": {
+                "tool_mode": false,
+                "trace_as_input": true,
+                "trace_as_metadata": true,
+                "load_from_db": false,
+                "list": false,
+                "list_add_label": "Add More",
+                "override_skip": false,
+                "required": false,
+                "placeholder": "",
+                "show": true,
+                "name": "pasta_saida",
+                "value": "~/Desktop/Clipagens",
+                "display_name": "Pasta de saída",
+                "advanced": false,
+                "api_editable": false,
+                "input_types": [
+                  "Message"
+                ],
+                "dynamic": false,
+                "info": "",
+                "title_case": false,
+                "track_in_telemetry": false,
+                "type": "str",
+                "_input_type": "MessageTextInput"
+              }
+            },
+            "description": "Ferramentas para o agente: data de hoje (Fortaleza), catálogo de jornais, buscar matérias por tema/veículo/data (sites e edições em PDF) e gerar a clipagem: PDF com o print de cada matéria + link para a matéria completa.",
+            "icon": "Newspaper",
+            "base_classes": [
+              "Tool"
+            ],
+            "display_name": "Ferramentas de Clipagem",
+            "documentation": "",
+            "minimized": false,
+            "custom_fields": {},
+            "output_types": [],
+            "pinned": false,
+            "conditional_paths": [],
+            "frozen": false,
+            "outputs": [
+              {
+                "types": [
+                  "Tool"
+                ],
+                "selected": "Tool",
+                "name": "ferramentas",
+                "display_name": "Ferramentas",
+                "method": "montar_ferramentas",
+                "value": "__UNDEFINED__",
+                "cache": true,
+                "allows_loop": false,
+                "group_outputs": false,
+                "tool_mode": false,
+                "hidden": false,
+                "options": null,
+                "required_inputs": null
+              }
+            ],
+            "field_order": [
+              "pasta_saida",
+              "catalogo",
+              "max_materias",
+              "modo_print",
+              "buscar_edicoes",
+              "pasta_edicoes",
+              "abrir_pdf",
+              "cor_destaque"
+            ],
+            "beta": false,
+            "legacy": false,
+            "edited": false,
+            "metadata": {
+              "component_class_name": "FerramentasClipagem",
+              "module": "custom_components.ferramentas_de_clipagem",
+              "code_hash": "49906b5abd66",
+              "dependencies": {
+                "total_dependencies": 7,
+                "dependencies": [
+                  {
+                    "name": "pypdf",
+                    "version": "6.21.4"
+                  },
+                  {
+                    "name": "playwright",
+                    "version": "1.65.0"
+                  },
+                  {
+                    "name": "PIL",
+                    "version": "13.0.0"
+                  },
+                  {
+                    "name": "reportlab",
+                    "version": "5.1.0"
+                  },
+                  {
+                    "name": "langchain_core",
+                    "version": "1.8.0"
+                  },
+                  {
+                    "name": "lfx",
+                    "version": "1.13.2"
+                  },
+                  {
+                    "name": "pydantic",
+                    "version": "2.13.5"
+                  }
+                ]
+              }
+            },
+            "tool_mode": false,
+            "category": "custom"
+          },
+          "showNode": true,
+          "_flow_builder_registry_type": "FerramentasClipagem",
+          "_flow_builder_untrusted_custom": true
+        }
+      },
+      {
+        "id": "ChatOutput-04",
+        "type": "genericNode",
+        "position": {
+          "x": 960,
+          "y": 0.0
+        },
+        "selected": false,
+        "data": {
+          "id": "ChatOutput-04",
+          "type": "ChatOutput",
+          "node": {
+            "base_classes": [
+              "Message"
+            ],
+            "beta": false,
+            "conditional_paths": [],
+            "custom_fields": {},
+            "description": "Display a chat message in the Playground.",
+            "display_name": "Chat Output",
+            "documentation": "https://docs.langflow.org/chat-input-and-output",
+            "edited": false,
+            "field_order": [
+              "input_value",
+              "should_store_message",
+              "sender",
+              "sender_name",
+              "session_id",
+              "context_id",
+              "data_template",
+              "clean_data"
+            ],
+            "frozen": false,
+            "icon": "MessagesSquare",
+            "legacy": false,
+            "metadata": {
+              "code_hash": "0aab1c78e1dc",
+              "component_class_name": "ChatOutput",
+              "dependencies": {
+                "dependencies": [
+                  {
+                    "name": "orjson",
+                    "version": "3.11.9"
+                  },
+                  {
+                    "name": "fastapi",
+                    "version": "0.139.2"
+                  },
+                  {
+                    "name": "lfx",
+                    "version": null
+                  }
+                ],
+                "total_dependencies": 3
+              },
+              "module": "lfx.components.input_output.chat_output.ChatOutput"
+            },
+            "minimized": true,
+            "output_types": [],
+            "outputs": [
+              {
+                "allows_loop": false,
+                "cache": true,
+                "display_name": "Output Message",
+                "group_outputs": false,
+                "method": "message_response",
+                "name": "message",
+                "selected": "Message",
+                "tool_mode": true,
+                "types": [
+                  "Message"
+                ],
+                "value": "__UNDEFINED__",
+                "hidden": false,
+                "options": null,
+                "required_inputs": null
+              }
+            ],
+            "pinned": false,
+            "template": {
+              "_type": "Component",
+              "clean_data": {
+                "_input_type": "BoolInput",
+                "advanced": true,
+                "api_editable": false,
+                "display_name": "Basic Clean Data",
+                "dynamic": false,
+                "info": "Whether to clean data before converting to string.",
+                "list": false,
+                "list_add_label": "Add More",
+                "name": "clean_data",
+                "override_skip": false,
+                "placeholder": "",
+                "required": false,
+                "show": true,
+                "title_case": false,
+                "tool_mode": false,
+                "trace_as_metadata": true,
+                "track_in_telemetry": true,
+                "type": "bool",
+                "value": true
+              },
+              "code": {
+                "advanced": true,
+                "api_editable": false,
+                "dynamic": true,
+                "fileTypes": [],
+                "file_path": "",
+                "info": "",
+                "list": false,
+                "load_from_db": false,
+                "multiline": true,
+                "name": "code",
+                "password": false,
+                "placeholder": "",
+                "required": true,
+                "show": true,
+                "title_case": false,
+                "type": "code",
+                "value": "from collections.abc import Generator\nfrom typing import Any\n\nimport orjson\nfrom fastapi.encoders import jsonable_encoder\n\nfrom lfx.base.io.chat import ChatComponent\nfrom lfx.helpers.data import safe_convert\nfrom lfx.inputs.inputs import BoolInput, DropdownInput, HandleInput, MessageTextInput\nfrom lfx.schema.data import Data\nfrom lfx.schema.dataframe import DataFrame\nfrom lfx.schema.message import Message\nfrom lfx.schema.properties import Source\nfrom lfx.template.field.base import Output\nfrom lfx.utils.constants import (\n    MESSAGE_SENDER_AI,\n    MESSAGE_SENDER_NAME_AI,\n    MESSAGE_SENDER_USER,\n)\n\n\nclass ChatOutput(ChatComponent):\n    display_name = \"Chat Output\"\n    description = \"Display a chat message in the Playground.\"\n    documentation: str = \"https://docs.langflow.org/chat-input-and-output\"\n    icon = \"MessagesSquare\"\n    name = \"ChatOutput\"\n    minimized = True\n\n    inputs = [\n        HandleInput(\n            name=\"input_value\",\n            display_name=\"Inputs\",\n            info=\"Message to be passed as output.\",\n            input_types=[\"Data\", \"JSON\", \"DataFrame\", \"Table\", \"Message\"],\n            required=True,\n        ),\n        BoolInput(\n            name=\"should_store_message\",\n            display_name=\"Store Messages\",\n            info=\"Store the message in the history.\",\n            value=True,\n            advanced=True,\n        ),\n        DropdownInput(\n            name=\"sender\",\n            display_name=\"Sender Type\",\n            options=[MESSAGE_SENDER_AI, MESSAGE_SENDER_USER],\n            value=MESSAGE_SENDER_AI,\n            advanced=True,\n            info=\"Type of sender.\",\n        ),\n        MessageTextInput(\n            name=\"sender_name\",\n            display_name=\"Sender Name\",\n            info=\"Name of the sender.\",\n            value=MESSAGE_SENDER_NAME_AI,\n            advanced=True,\n        ),\n        MessageTextInput(\n            name=\"session_id\",\n            display_name=\"Session ID\",\n            info=\"The session ID of the chat. If empty, the current session ID parameter will be used.\",\n            advanced=True,\n        ),\n        MessageTextInput(\n            name=\"context_id\",\n            display_name=\"Context ID\",\n            info=\"The context ID of the chat. Adds an extra layer to the local memory.\",\n            value=\"\",\n            advanced=True,\n        ),\n        MessageTextInput(\n            name=\"data_template\",\n            display_name=\"Data Template\",\n            value=\"{text}\",\n            advanced=True,\n            info=\"Template to convert Data to Text. If left empty, it will be dynamically set to the Data's text key.\",\n        ),\n        BoolInput(\n            name=\"clean_data\",\n            display_name=\"Basic Clean Data\",\n            value=True,\n            advanced=True,\n            info=\"Whether to clean data before converting to string.\",\n        ),\n    ]\n    outputs = [\n        Output(\n            display_name=\"Output Message\",\n            name=\"message\",\n            method=\"message_response\",\n        ),\n    ]\n\n    def _build_source(self, id_: str | None, display_name: str | None, source: str | None) -> Source:\n        source_dict = {}\n        if id_:\n            source_dict[\"id\"] = id_\n        if display_name:\n            source_dict[\"display_name\"] = display_name\n        if source:\n            # Handle case where source is a ChatOpenAI object\n            if hasattr(source, \"model_name\"):\n                source_dict[\"source\"] = source.model_name\n            elif hasattr(source, \"model\"):\n                source_dict[\"source\"] = str(source.model)\n            else:\n                source_dict[\"source\"] = str(source)\n        return Source(**source_dict)\n\n    async def message_response(self) -> Message:\n        # First convert the input to string if needed\n        text = self.convert_to_string()\n\n        # Get source properties\n        source, _, display_name, source_id = self.get_properties_from_source_component()\n\n        # Create or use existing Message object\n        if isinstance(self.input_value, Message) and not self.is_connected_to_chat_input():\n            message = self.input_value\n            # Update message properties\n            message.text = text\n            # Preserve existing session_id from the incoming message if it exists\n            existing_session_id = message.session_id\n        else:\n            message = Message(text=text)\n            existing_session_id = None\n\n        # Set message properties\n        message.sender = self.sender\n        message.sender_name = self.sender_name\n        # Preserve session_id from incoming message, or use component/graph session_id\n        message.session_id = (\n            self.session_id or existing_session_id or (self.graph.session_id if hasattr(self, \"graph\") else None) or \"\"\n        )\n        message.context_id = self.context_id\n        message.flow_id = self.graph.flow_id if hasattr(self, \"graph\") else None\n        message.properties.source = self._build_source(source_id, display_name, source)\n\n        # Store message if needed\n        if message.session_id and self.should_store_message:\n            stored_message = await self.send_message(message)\n            self.message.value = stored_message\n            message = stored_message\n\n        # Set accumulated token usage from all upstream LLM vertices.\n        # This must happen AFTER send_message() because streaming captures\n        # usage from chunks and would overwrite accumulated totals.\n        if hasattr(self, \"_vertex\") and self._vertex is not None:\n            accumulated_usage = self._vertex._accumulate_upstream_token_usage()  # noqa: SLF001\n            if accumulated_usage:\n                message.properties.usage = accumulated_usage\n                if self.should_store_message and message.get_id():\n                    message = await self._update_stored_message(message)\n                    await self._send_message_event(message, id_=message.get_id())\n\n        self.status = message\n        return message\n\n    def _serialize_data(self, data: Data) -> str:\n        \"\"\"Serialize Data object to JSON string.\"\"\"\n        # Convert data.data to JSON-serializable format\n        serializable_data = jsonable_encoder(data.data)\n        # Serialize with orjson, enabling pretty printing with indentation\n        json_bytes = orjson.dumps(serializable_data, option=orjson.OPT_INDENT_2)\n        # Convert bytes to string and wrap in Markdown code blocks\n        return \"```json\\n\" + json_bytes.decode(\"utf-8\") + \"\\n```\"\n\n    def _validate_input(self) -> None:\n        \"\"\"Validate the input data and raise ValueError if invalid.\"\"\"\n        if self.input_value is None:\n            msg = \"Input data cannot be None\"\n            raise ValueError(msg)\n        if isinstance(self.input_value, list) and not all(\n            isinstance(item, Message | Data | DataFrame | str) for item in self.input_value\n        ):\n            invalid_types = [\n                type(item).__name__\n                for item in self.input_value\n                if not isinstance(item, Message | Data | DataFrame | str)\n            ]\n            msg = f\"Expected Data or DataFrame or Message or str, got {invalid_types}\"\n            raise TypeError(msg)\n        if not isinstance(\n            self.input_value,\n            Message | Data | DataFrame | str | list | Generator | type(None),\n        ):\n            type_name = type(self.input_value).__name__\n            msg = f\"Expected Data or DataFrame or Message or str, Generator or None, got {type_name}\"\n            raise TypeError(msg)\n\n    def convert_to_string(self) -> str | Generator[Any, None, None]:\n        \"\"\"Convert input data to string with proper error handling.\"\"\"\n        self._validate_input()\n        clean_data: bool = getattr(self, \"clean_data\", False)\n        if isinstance(self.input_value, list):\n            return \"\\n\".join([safe_convert(item, clean_data=clean_data) for item in self.input_value])\n        if isinstance(self.input_value, Generator):\n            return self.input_value\n        return safe_convert(self.input_value, clean_data=clean_data)\n"
+              },
+              "context_id": {
+                "_input_type": "MessageTextInput",
+                "advanced": true,
+                "api_editable": false,
+                "display_name": "Context ID",
+                "dynamic": false,
+                "info": "The context ID of the chat. Adds an extra layer to the local memory.",
+                "input_types": [
+                  "Message"
+                ],
+                "list": false,
+                "list_add_label": "Add More",
+                "load_from_db": false,
+                "name": "context_id",
+                "override_skip": false,
+                "placeholder": "",
+                "required": false,
+                "show": true,
+                "title_case": false,
+                "tool_mode": false,
+                "trace_as_input": true,
+                "trace_as_metadata": true,
+                "track_in_telemetry": false,
+                "type": "str",
+                "value": ""
+              },
+              "data_template": {
+                "_input_type": "MessageTextInput",
+                "advanced": true,
+                "api_editable": false,
+                "display_name": "Data Template",
+                "dynamic": false,
+                "info": "Template to convert Data to Text. If left empty, it will be dynamically set to the Data's text key.",
+                "input_types": [
+                  "Message"
+                ],
+                "list": false,
+                "list_add_label": "Add More",
+                "load_from_db": false,
+                "name": "data_template",
+                "override_skip": false,
+                "placeholder": "",
+                "required": false,
+                "show": true,
+                "title_case": false,
+                "tool_mode": false,
+                "trace_as_input": true,
+                "trace_as_metadata": true,
+                "track_in_telemetry": false,
+                "type": "str",
+                "value": "{text}"
+              },
+              "input_value": {
+                "_input_type": "HandleInput",
+                "advanced": false,
+                "api_editable": false,
+                "display_name": "Inputs",
+                "dynamic": false,
+                "info": "Message to be passed as output.",
+                "input_types": [
+                  "Data",
+                  "JSON",
+                  "DataFrame",
+                  "Table",
+                  "Message"
+                ],
+                "list": false,
+                "list_add_label": "Add More",
+                "name": "input_value",
+                "override_skip": false,
+                "placeholder": "",
+                "required": true,
+                "show": true,
+                "title_case": false,
+                "trace_as_metadata": true,
+                "track_in_telemetry": false,
+                "type": "other",
+                "value": ""
+              },
+              "sender": {
+                "_input_type": "DropdownInput",
+                "advanced": true,
+                "api_editable": false,
+                "combobox": false,
+                "dialog_inputs": {},
+                "display_name": "Sender Type",
+                "dynamic": false,
+                "external_options": {},
+                "info": "Type of sender.",
+                "name": "sender",
+                "options": [
+                  "Machine",
+                  "User"
+                ],
+                "options_metadata": [],
+                "override_skip": false,
+                "placeholder": "",
+                "required": false,
+                "show": true,
+                "title_case": false,
+                "toggle": false,
+                "tool_mode": false,
+                "trace_as_metadata": true,
+                "track_in_telemetry": true,
+                "type": "str",
+                "value": "Machine"
+              },
+              "sender_name": {
+                "_input_type": "MessageTextInput",
+                "advanced": true,
+                "api_editable": false,
+                "display_name": "Sender Name",
+                "dynamic": false,
+                "info": "Name of the sender.",
+                "input_types": [
+                  "Message"
+                ],
+                "list": false,
+                "list_add_label": "Add More",
+                "load_from_db": false,
+                "name": "sender_name",
+                "override_skip": false,
+                "placeholder": "",
+                "required": false,
+                "show": true,
+                "title_case": false,
+                "tool_mode": false,
+                "trace_as_input": true,
+                "trace_as_metadata": true,
+                "track_in_telemetry": false,
+                "type": "str",
+                "value": "AI"
+              },
+              "session_id": {
+                "_input_type": "MessageTextInput",
+                "advanced": true,
+                "api_editable": false,
+                "display_name": "Session ID",
+                "dynamic": false,
+                "info": "The session ID of the chat. If empty, the current session ID parameter will be used.",
+                "input_types": [
+                  "Message"
+                ],
+                "list": false,
+                "list_add_label": "Add More",
+                "load_from_db": false,
+                "name": "session_id",
+                "override_skip": false,
+                "placeholder": "",
+                "required": false,
+                "show": true,
+                "title_case": false,
+                "tool_mode": false,
+                "trace_as_input": true,
+                "trace_as_metadata": true,
+                "track_in_telemetry": false,
+                "type": "str",
+                "value": ""
+              },
+              "should_store_message": {
+                "_input_type": "BoolInput",
+                "advanced": true,
+                "api_editable": false,
+                "display_name": "Store Messages",
+                "dynamic": false,
+                "info": "Store the message in the history.",
+                "list": false,
+                "list_add_label": "Add More",
+                "name": "should_store_message",
+                "override_skip": false,
+                "placeholder": "",
+                "required": false,
+                "show": true,
+                "title_case": false,
+                "tool_mode": false,
+                "trace_as_metadata": true,
+                "track_in_telemetry": true,
+                "type": "bool",
+                "value": true
+              }
+            },
+            "tool_mode": false,
+            "category": "input_output"
+          },
+          "showNode": true
+        }
+      }
+    ],
+    "edges": [
+      {
+        "animated": false,
+        "className": "",
+        "data": {
+          "sourceHandle": {
+            "dataType": "ChatInput",
+            "id": "ChatInput-01",
+            "name": "message",
+            "output_types": [
+              "Message"
+            ]
+          },
+          "targetHandle": {
+            "fieldName": "input_value",
+            "id": "Agent-Clipador02",
+            "inputTypes": [
+              "Message"
+            ],
+            "type": "str"
+          }
+        },
+        "id": "reactflow__edge-ChatInput-01{œdataTypeœ:œChatInputœ,œidœ:œChatInput-01œ,œnameœ:œmessageœ,œoutput_typesœ:[œMessageœ]}-Agent-Clipador02{œfieldNameœ:œinput_valueœ,œidœ:œAgent-Clipador02œ,œinputTypesœ:[œMessageœ],œtypeœ:œstrœ}",
+        "selected": false,
+        "source": "ChatInput-01",
+        "sourceHandle": "{œdataTypeœ:œChatInputœ,œidœ:œChatInput-01œ,œnameœ:œmessageœ,œoutput_typesœ:[œMessageœ]}",
+        "target": "Agent-Clipador02",
+        "targetHandle": "{œfieldNameœ:œinput_valueœ,œidœ:œAgent-Clipador02œ,œinputTypesœ:[œMessageœ],œtypeœ:œstrœ}"
+      },
+      {
+        "animated": false,
+        "className": "",
+        "data": {
+          "sourceHandle": {
+            "dataType": "CustomComponent",
+            "id": "Ferramentas-03",
+            "name": "ferramentas",
+            "output_types": [
+              "Tool"
+            ]
+          },
+          "targetHandle": {
+            "fieldName": "tools",
+            "id": "Agent-Clipador02",
+            "inputTypes": [
+              "Tool"
+            ],
+            "type": "other"
+          }
+        },
+        "id": "reactflow__edge-Ferramentas-03{œdataTypeœ:œCustomComponentœ,œidœ:œFerramentas-03œ,œnameœ:œferramentasœ,œoutput_typesœ:[œToolœ]}-Agent-Clipador02{œfieldNameœ:œtoolsœ,œidœ:œAgent-Clipador02œ,œinputTypesœ:[œToolœ],œtypeœ:œotherœ}",
+        "selected": false,
+        "source": "Ferramentas-03",
+        "sourceHandle": "{œdataTypeœ:œCustomComponentœ,œidœ:œFerramentas-03œ,œnameœ:œferramentasœ,œoutput_typesœ:[œToolœ]}",
+        "target": "Agent-Clipador02",
+        "targetHandle": "{œfieldNameœ:œtoolsœ,œidœ:œAgent-Clipador02œ,œinputTypesœ:[œToolœ],œtypeœ:œotherœ}"
+      },
+      {
+        "animated": false,
+        "className": "",
+        "data": {
+          "sourceHandle": {
+            "dataType": "Agent",
+            "id": "Agent-Clipador02",
+            "name": "response",
+            "output_types": [
+              "Message"
+            ]
+          },
+          "targetHandle": {
+            "fieldName": "input_value",
+            "id": "ChatOutput-04",
+            "inputTypes": [
+              "Data",
+              "JSON",
+              "DataFrame",
+              "Table",
+              "Message"
+            ],
+            "type": "other"
+          }
+        },
+        "id": "reactflow__edge-Agent-Clipador02{œdataTypeœ:œAgentœ,œidœ:œAgent-Clipador02œ,œnameœ:œresponseœ,œoutput_typesœ:[œMessageœ]}-ChatOutput-04{œfieldNameœ:œinput_valueœ,œidœ:œChatOutput-04œ,œinputTypesœ:[œDataœ,œJSONœ,œDataFrameœ,œTableœ,œMessageœ],œtypeœ:œotherœ}",
+        "selected": false,
+        "source": "Agent-Clipador02",
+        "sourceHandle": "{œdataTypeœ:œAgentœ,œidœ:œAgent-Clipador02œ,œnameœ:œresponseœ,œoutput_typesœ:[œMessageœ]}",
+        "target": "ChatOutput-04",
+        "targetHandle": "{œfieldNameœ:œinput_valueœ,œidœ:œChatOutput-04œ,œinputTypesœ:[œDataœ,œJSONœ,œDataFrameœ,œTableœ,œMessageœ],œtypeœ:œotherœ}"
+      }
+    ],
+    "viewport": {
+      "x": 0,
+      "y": 0,
+      "zoom": 1
+    }
+  },
+  "endpoint_name": "clipagem-sob-demanda",
+  "id": "5e59b7c1-7457-49a6-b3bf-c677cdb7812d",
+  "is_component": false
+}

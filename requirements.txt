@@ -1,0 +1,6 @@
+# Dependências do componente "Ferramentas de Clipagem".
+# Instale no mesmo Python em que o Langflow roda.
+playwright>=1.40
+reportlab>=4.0
+pypdf>=4.0
+pillow>=10.0
